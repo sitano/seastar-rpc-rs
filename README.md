@@ -6,8 +6,8 @@
 
 Seastar RPC async Rust server/client.
 
-Status: early. The client side works against the C++ Seastar reference
-server; the server side is not implemented yet.
+Status: early. The client works against the C++ Seastar reference server,
+and the server serves the C++ Seastar reference client.
 See [Features](#features).
 
 - [Features](#features)
@@ -35,13 +35,14 @@ See [Features](#features).
 | Serialization | `Encode` / `Decode` for integers, floats, `bool`, strings, byte buffers, tuples, trailing `Option`; implement them for your own types |
 | Streaming | `open_stream`: `rpc::sink` / `rpc::source` streams on their own connection (`STREAM_PARENT`), passed to verbs as a `StreamId`, both directions, EOS close, compressed like calls |
 | Raw layer | `Sink` of request frames with caller-chosen `msg_id`s and a `Stream` of every response, no pending-call table |
+| Server | `Server::builder()`: typed or raw handlers per verb, no-wait verbs, `UNKNOWN_VERB` and `USER` exceptions, each call on its own task, accepts `TIMEOUT`, `HANDLER_DURATION`, `ISOLATION` (echoed) and `COMPRESS`, sends `CONNECTION_ID` and hands stream connections to handlers, `max_memory` admission, graceful shutdown |
 | Limits | Connect timeout, max frame size, bounded request queue |
 
 ### Not supported yet
 
 | Area | Status |
 |---|---|
-| Server | Codecs decode both directions, but there is no server/dispatcher yet |
+| Server transports | TCP only (`bind` / `serve`); no handshake over an arbitrary transport, no sharding across listeners |
 | Custom compressors | Only the built-in `LZ4` / `LZ4_FRAGMENTED`; no pluggable compressor and no out-of-band empty frames sent (received ones are skipped) |
 | Stream abort on close | Closing a `Client` doesn't abort its open streams; the server aborts them, which ends their sources with `Closed` |
 | Connection management | Reconnect, connection pools, load balancing |
@@ -183,6 +184,30 @@ has not read yet. A verb that only writes to us and never reads its
 `rpc::source` keeps the stream until we drop it, so skip `finish` there
 (see the `rpc::stream` docs).
 
+### Server
+
+```rust
+use std::convert::Infallible;
+use seastar_rpc::rpc::{RemoteException, Server, Verb};
+
+const ADD: Verb = 2;
+const THROW: Verb = 4;
+
+let server = Server::builder()
+    .verb(ADD, |(a, b): (i32, i32)| async move { Ok::<_, Infallible>(a + b) })
+    .handler(THROW, |_req| async { Err(RemoteException::User("exception!".into())) })
+    .bind("127.0.0.1:10000")
+    .await?;
+
+tokio::signal::ctrl_c().await?;
+server.shutdown().await; // stops reading, lets running calls reply
+```
+
+`handler` gets the whole `Request` (payload, deadline, peer, connection
+id) and returns the reply payload; `no_wait_handler` never replies.
+Streams arrive as their own connections; a handler claims one with
+`req.take_stream(id)` (see the `rpc::server` docs).
+
 ### Runnable examples
 
 [`examples/`](examples/) has programs that run against the C++ server
@@ -197,6 +222,7 @@ has not read yet. A verb that only writes to us and never reads its
 | [`streaming.rs`](examples/streaming.rs) | A stream handed to a verb that returns a sink on it: writes ints and reads them back doubled, both directions at once |
 | [`serde.rs`](examples/serde.rs) | `Encode` / `Decode` for any serde type through a bincode wrapper, in single calls and `call_many` |
 | [`client.rs`](examples/client.rs) | Command-line client for one verb (`make example ARGS="2 3 4"`) |
+| [`server.rs`](examples/server.rs) | The C++ reference server's verb table in Rust (`make rust-server`), so the C++ client, these examples and the interop tests can run against it |
 
 ```sh
 cargo run --release --example batches -- 127.0.0.1:10000
@@ -225,13 +251,20 @@ Layers, each usable on its own:
   with one writer task (coalesces queued frames into one flush) and one
   reader task (matches replies to callers); `Batch` sends a group of
   requests as one queue message.
+- `Server` — one task per connection that negotiates, reads requests and
+  writes replies; each call runs on its own task and replies are flushed
+  in batches. Stream connections wait in a registry until a handler on
+  their parent connection claims them.
 
 ## Testing
 
 - `cargo test` runs unit tests, in-process fake-server tests and the batch
   allocation test (`tests/batch_allocs.rs`, dhat).
+- `tests/server.rs` runs the crate's client against its own server.
 - Interop tests against the C++ server are opt-in:
   `SEASTAR_RPC_ADDR=127.0.0.1:10000 cargo test --test interop -- --ignored`.
+  They pass against the Rust server too (`make rust-server`), and so does
+  the C++ client `examples/seastar/build/<mode>/rpc_client`.
 - `make ci` runs what CI runs.
 
 ## Benchmarks

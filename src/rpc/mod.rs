@@ -1,4 +1,5 @@
-//! Seastar RPC protocol: codecs, raw connections and a multiplexed client.
+//! Seastar RPC protocol: codecs, raw connections, a multiplexed client and
+//! a server.
 //!
 //! Layers, bottom up:
 //!
@@ -11,11 +12,14 @@
 //! - [`Client`]: multiplexes concurrent calls over one connection and
 //!   matches replies to callers. Calls name a [`Verb`] id and pick their
 //!   request/reply types, or pass raw payloads.
+//! - [`Server`]: accepts connections and runs a handler per verb, each call
+//!   on its own task, and hands stream connections to the calls naming them.
 
 pub mod client;
 pub mod codec;
 pub mod error;
 pub mod raw;
+pub mod server;
 pub mod stream;
 mod verb;
 
@@ -24,7 +28,9 @@ pub use client::{
     with_timeout,
 };
 pub use codec::compress::Compression;
+pub use codec::exception::RemoteException;
 pub use codec::serialize::{Decode, Encode, from_payload, to_payload};
 pub use error::{DecodeError, Error, RemoteMessage, Result};
+pub use server::{Reply, Request, Server, ServerBuilder, TcpStreamConnection};
 pub use stream::{ConnectionId, StreamConnection, StreamId, StreamSink, StreamSource};
 pub use verb::Verb;
