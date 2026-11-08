@@ -1,0 +1,222 @@
+//! Server: accepts Seastar RPC connections and dispatches calls to verb
+//! handlers (server guide, `docs/rpc-wire-protocol-server-guide.md`).
+//!
+//! Register a handler per verb on a [`ServerBuilder`], then
+//! [`bind`](ServerBuilder::bind) or [`serve`](ServerBuilder::serve) a
+//! listener. Each connection negotiates the features its client offers
+//! that the builder accepts. Calls on one connection run concurrently, each
+//! on its own task, and replies go out in completion order. A verb with no
+//! handler gets an `UNKNOWN_VERB` exception.
+//!
+//! ```no_run
+//! # async fn f() -> seastar_rpc::rpc::Result<()> {
+//! use std::convert::Infallible;
+//! use seastar_rpc::rpc::{RemoteException, Server, Verb};
+//!
+//! /// `int (int, int)`
+//! const ADD: Verb = 2;
+//! /// `void ()`, always throws
+//! const THROW: Verb = 4;
+//!
+//! let server = Server::builder()
+//!     .verb(ADD, |(a, b): (i32, i32)| async move { Ok::<_, Infallible>(a + b) })
+//!     .handler(THROW, |_req| async { Err(RemoteException::User("exception!".into())) })
+//!     .bind("127.0.0.1:10000")
+//!     .await?;
+//!
+//! tokio::signal::ctrl_c().await?;
+//! server.shutdown().await;
+//! # Ok(()) }
+//! ```
+//!
+//! # Streams
+//!
+//! With [`streaming`](ServerBuilder::streaming) on (the default) the server
+//! sends every connection its `CONNECTION_ID` and accepts stream
+//! connections naming an open one as their parent. A handler gets the
+//! [`StreamId`] from the call's payload and claims the stream with
+//! [`Request::take_stream`]. A verb returning `rpc::sink<..>` replies with
+//! the same id.
+//!
+//! ```no_run
+//! # fn f(b: seastar_rpc::rpc::ServerBuilder) -> seastar_rpc::rpc::ServerBuilder {
+//! use seastar_rpc::rpc::{StreamConnection, StreamId, to_payload};
+//!
+//! // `rpc::sink<int> (rpc::source<int>)`: doubles every int.
+//! b.handler(18, |req| async move {
+//!     let id: StreamId = req.decode()?;
+//!     let StreamConnection { mut sink, mut source, .. } = req.take_stream(id).await?;
+//!
+//!     tokio::spawn(async move {
+//!         while let Ok(Some(x)) = source.recv_item::<i32>().await {
+//!             if sink.send_item(&(x * 2)).await.is_err() {
+//!                 break;
+//!             }
+//!         }
+//!         // EOS for our direction; dropping the halves then ends the
+//!         // connection, which the client's `finish` waits for.
+//!         let _ = sink.close().await;
+//!     });
+//!
+//!     Ok(to_payload(&id))
+//! })
+//! # }
+//! ```
+//!
+//! Don't call [`StreamConnection::finish`](crate::rpc::StreamConnection::finish) on the server side: it waits for
+//! the peer to close the connection, and a Seastar or `seastar-rpc` client
+//! waits for the server to do that. Close the sink once done writing, read
+//! the source to its end, and drop the connection. A stream nobody claims
+//! is dropped when its parent connection closes.
+//!
+//! # Shutdown
+//!
+//! [`Server::shutdown`] stops accepting connections and reading requests,
+//! lets running handlers finish and send their replies, then closes every
+//! connection. Dropping the [`Server`] starts the same shutdown without
+//! waiting for it. Streams already claimed by handlers are theirs and are
+//! not closed.
+
+mod builder;
+mod connection;
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use bytes::Bytes;
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
+
+pub use self::builder::ServerBuilder;
+use self::builder::Shared;
+pub use self::connection::TcpStreamConnection;
+use crate::rpc::codec::exception::RemoteException;
+use crate::rpc::codec::serialize::{Decode, from_payload};
+use crate::rpc::error::{DecodeError, Error, Result};
+use crate::rpc::stream::{ConnectionId, StreamId};
+use crate::rpc::verb::Verb;
+
+/// What a handler returns: the encoded reply payload, or an exception sent
+/// back in its place.
+pub type Reply = std::result::Result<Bytes, RemoteException>;
+
+/// A running server. Dropping it starts a shutdown in the background; use
+/// [`shutdown`](Self::shutdown) to wait for it.
+#[derive(Debug)]
+pub struct Server {
+    local_addr: SocketAddr,
+    shutdown: CancellationToken,
+    task: JoinHandle<()>,
+}
+
+impl Server {
+    #[must_use]
+    pub fn builder() -> ServerBuilder {
+        ServerBuilder::new()
+    }
+
+    /// The address the listener is bound to.
+    #[must_use]
+    pub fn local_addr(&self) -> SocketAddr {
+        self.local_addr
+    }
+
+    /// Stop accepting connections and reading requests, wait for running
+    /// handlers to reply, and close every connection.
+    pub async fn shutdown(mut self) {
+        self.shutdown.cancel();
+
+        // A panic in the accept loop has nothing left to clean up.
+        let _ = (&mut self.task).await;
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.shutdown.cancel();
+    }
+}
+
+/// One call, as a handler sees it.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct Request {
+    pub verb: Verb,
+    pub msg_id: i64,
+    /// The encoded arguments.
+    pub payload: Bytes,
+    /// When the caller stops waiting, if it sent a timeout (`TIMEOUT`
+    /// negotiated and non-zero). Handlers may give up past it; the reply is
+    /// still sent.
+    pub deadline: Option<Instant>,
+    conn: Arc<ConnInfo>,
+}
+
+/// The connection a request came in on.
+struct ConnInfo {
+    id: Option<u64>,
+    peer: SocketAddr,
+    shared: Arc<Shared>,
+}
+
+impl std::fmt::Debug for ConnInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnInfo")
+            .field("id", &self.id)
+            .field("peer", &self.peer)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Request {
+    /// Decode the whole payload as `T`.
+    ///
+    /// # Errors
+    ///
+    /// A decode error if the payload is not exactly one `T`.
+    pub fn decode<T: Decode>(&self) -> std::result::Result<T, DecodeError> {
+        from_payload(self.payload.clone())
+    }
+
+    /// Address of the client.
+    #[must_use]
+    pub fn peer_addr(&self) -> SocketAddr {
+        self.conn.peer
+    }
+
+    /// Id the server gave this connection, if streaming is on.
+    #[must_use]
+    pub fn connection_id(&self) -> Option<ConnectionId> {
+        self.conn.id.map(ConnectionId)
+    }
+
+    /// Claim the stream connection `id`, which a call passes for an
+    /// `rpc::sink` / `rpc::source` argument. Each stream can be taken once,
+    /// and only by calls on its parent connection.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidState`] if no stream of this connection has that id,
+    /// or it was already taken.
+    pub async fn take_stream(&self, id: StreamId) -> Result<TcpStreamConnection> {
+        connection::take_stream(&self.conn.shared, self.conn.id, id)
+            .await
+            .ok_or(Error::InvalidState("no such stream on this connection"))
+    }
+}
+
+/// A payload that doesn't decode becomes a `USER` exception with the
+/// decode error's message.
+impl From<DecodeError> for RemoteException {
+    fn from(e: DecodeError) -> Self {
+        RemoteException::User(e.to_string().into())
+    }
+}
+
+/// An error in a handler becomes a `USER` exception with its message.
+impl From<Error> for RemoteException {
+    fn from(e: Error) -> Self {
+        RemoteException::User(e.to_string().into())
+    }
+}
