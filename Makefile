@@ -14,7 +14,7 @@ SEASTAR_BUILD := $(SEASTAR_DIR)/build/$(SEASTAR_MODE)
 
 .DEFAULT_GOAL := help
 .PHONY: help all build release test test-interop bench fmt fmt-check lint check doc \
-	example examples dhat seastar seastar-server clean clean-seastar ci \
+	example examples dhat rust-server seastar seastar-server clean clean-seastar ci \
 	$(addprefix seastar-,$(SEASTAR_MODES))
 
 help: ## Show this help
@@ -59,6 +59,9 @@ example: ## Run the client example, e.g. make example ARGS="2 3 4"
 examples: ## Run the calls, concurrent, batches, raw, streaming and serde examples against the C++ server
 	for e in calls concurrent batches raw streaming; do $(CARGO) run --release --example $$e -- $(SEASTAR_RPC_ADDR) || exit 1; done
 	$(CARGO) run --release --example serde -- --server $(SEASTAR_RPC_ADDR)
+
+rust-server: ## Run the Rust server with the C++ verb table on SEASTAR_RPC_ADDR
+	$(CARGO) run --release --example server -- $(SEASTAR_RPC_ADDR)
 
 dhat: ## Run the client example with heap profiling (writes dhat-heap.json)
 	RUSTFLAGS="$$RUSTFLAGS --cfg dhat_heap" $(CARGO) run --example client -- --server $(SEASTAR_RPC_ADDR) $(ARGS)

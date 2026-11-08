@@ -1,0 +1,417 @@
+//! Per-connection tasks behind a [`Server`](super::Server).
+//!
+//! The accept loop spawns one task per TCP connection. It reads the
+//! client's negotiation first (the server never speaks first), then either
+//! serves calls or, for a `STREAM_PARENT` connection, parks the negotiated
+//! stream in the [`Registry`] for a handler on the parent to claim.
+//!
+//! A call connection reads requests and writes replies concurrently in one
+//! task: every handler runs on its own task and queues its reply, and the
+//! writer drains the queue, flushing once per batch. Reading waits for
+//! memory admission before taking the next frame, which is how a busy
+//! server pushes back on the socket.
+
+use std::collections::{HashMap, HashSet};
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use futures_util::{SinkExt, StreamExt};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{OwnedSemaphorePermit, mpsc};
+use tokio::task::JoinSet;
+use tokio::time::Instant;
+use tokio_util::codec::{FramedRead, FramedWrite};
+
+use crate::rpc::codec::compress::CompressionCodec;
+use crate::rpc::codec::exception::RemoteException;
+use crate::rpc::codec::frame::{
+    FrameLayout, HANDLER_DURATION_UNKNOWN, RequestCodec, ResponseCodec, ResponseFrame,
+};
+use crate::rpc::codec::negotiation::{Features, read_negotiation, write_negotiation};
+use crate::rpc::server::builder::{Handler, Shared};
+use crate::rpc::server::{ConnInfo, Request};
+use crate::rpc::stream::{StreamConnection, StreamId};
+
+/// Most replies written before one flush.
+const MAX_BATCH: usize = 64;
+/// Memory charged per request on top of its payload, for the frame and task.
+const REQUEST_OVERHEAD: usize = 64;
+/// Pause after a failed `accept` (e.g. out of file descriptors), so the loop
+/// doesn't spin.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
+
+/// A stream connection over TCP, as handed to handlers.
+pub type TcpStreamConnection = StreamConnection<OwnedReadHalf, OwnedWriteHalf>;
+
+/// Open call connections and the stream connections waiting to be claimed.
+#[derive(Default)]
+pub(crate) struct Registry {
+    /// Ids of negotiated call connections that still read requests.
+    parents: HashSet<u64>,
+    /// Stream connections by their own id, not yet taken by a handler.
+    streams: HashMap<u64, PendingStream>,
+}
+
+struct PendingStream {
+    parent: u64,
+    /// `None` while the negotiation reply is still being written.
+    conn: Option<TcpStreamConnection>,
+}
+
+pub(super) async fn accept_loop(shared: Arc<Shared>, listener: TcpListener) {
+    let mut conns = JoinSet::new();
+
+    loop {
+        tokio::select! {
+            biased;
+
+            () = shared.shutdown.cancelled() => break,
+
+            // Reap finished connections so the set doesn't grow.
+            Some(_) = conns.join_next(), if !conns.is_empty() => {}
+
+            accepted = listener.accept() => match accepted {
+                Ok((socket, peer)) => {
+                    conns.spawn(handle(shared.clone(), socket, peer));
+                }
+                Err(_) => tokio::time::sleep(ACCEPT_BACKOFF).await,
+            },
+        }
+    }
+
+    // Stop accepting, then let every connection drain its in-flight calls.
+    drop(listener);
+
+    while conns.join_next().await.is_some() {}
+}
+
+async fn handle(shared: Arc<Shared>, socket: TcpStream, peer: SocketAddr) {
+    let _ = socket.set_nodelay(true);
+
+    let (mut read, mut write) = socket.into_split();
+
+    // A peer that never negotiates must not hold up shutdown.
+    let offer = tokio::select! {
+        () = shared.shutdown.cancelled() => return,
+        offer = read_negotiation(&mut read) => match offer {
+            Ok(offer) => offer,
+            Err(_) => return,
+        },
+    };
+
+    if let Some(parent) = offer.stream_parent {
+        return accept_stream(&shared, read, write, &offer, parent).await;
+    }
+
+    let id = shared.config.streaming.then(|| shared.next_connection_id());
+    let (reply, compression) = shared.config.negotiate(&offer, id);
+
+    // Registered before the reply goes out, so a stream the client opens
+    // right after negotiating finds its parent.
+    if let Some(id) = id {
+        shared.registry.lock().unwrap().parents.insert(id);
+    }
+
+    if write_negotiation(&mut write, &reply).await.is_ok() {
+        let layout = FrameLayout::new(&reply, shared.config.max_frame_size);
+        let conn = Arc::new(ConnInfo {
+            id,
+            peer,
+            shared: shared.clone(),
+        });
+
+        let requests = FramedRead::new(
+            read,
+            CompressionCodec::new(RequestCodec::new(layout), layout, compression),
+        );
+        let replies = FramedWrite::new(
+            write,
+            CompressionCodec::new(ResponseCodec::new(layout), layout, compression),
+        );
+
+        serve_calls(conn, requests, replies).await;
+    } else if let Some(id) = id {
+        forget_parent(&shared, id);
+    }
+}
+
+/// Read requests and write replies until the peer hangs up, the connection
+/// fails or the server shuts down, then wait for running handlers to reply.
+async fn serve_calls<R, W>(
+    conn: Arc<ConnInfo>,
+    requests: FramedRead<R, CompressionCodec<RequestCodec>>,
+    replies: FramedWrite<W, CompressionCodec<ResponseCodec>>,
+) where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let (tx, rx) = mpsc::channel(conn.shared.config.reply_queue);
+
+    // Polled together in this task: the reader never waits on a write it
+    // can't make progress on, since the writer runs alongside it.
+    let writer = write_replies(replies, rx);
+    tokio::pin!(writer);
+
+    tokio::select! {
+        () = read_requests(&conn, requests, tx) => {}
+        // The reader holds a sender, so the writer only ends early on a
+        // write error.
+        () = &mut writer => {}
+    }
+
+    // The parent is gone for streams from here on: unclaimed ones are
+    // dropped, which aborts them on the client.
+    if let Some(id) = conn.id {
+        forget_parent(&conn.shared, id);
+    }
+
+    // Handlers still running hold senders; the writer ends after the last
+    // one has replied.
+    writer.await;
+}
+
+async fn read_requests<R: AsyncRead + Unpin>(
+    conn: &Arc<ConnInfo>,
+    mut requests: FramedRead<R, CompressionCodec<RequestCodec>>,
+    tx: mpsc::Sender<ResponseFrame>,
+) {
+    let shared = &conn.shared;
+
+    loop {
+        let frame = tokio::select! {
+            biased;
+            () = shared.shutdown.cancelled() => return,
+            frame = requests.next() => frame,
+        };
+
+        // EOF, or a broken frame after which the stream can't be trusted.
+        let Some(Ok(frame)) = frame else {
+            return;
+        };
+
+        let received = Instant::now();
+
+        let Some(handler) = shared.handler(frame.verb).cloned() else {
+            let reply = exception(frame.msg_id, RemoteException::UnknownVerb(frame.verb));
+
+            if tx.send(reply).await.is_err() {
+                return;
+            }
+
+            continue;
+        };
+
+        let cost = REQUEST_OVERHEAD + frame.payload.len();
+
+        if cost > shared.config.max_memory {
+            let msg = Bytes::from_static(b"request is larger than the server's memory limit");
+
+            if tx
+                .send(exception(frame.msg_id, RemoteException::User(msg)))
+                .await
+                .is_err()
+            {
+                return;
+            }
+
+            continue;
+        }
+
+        // Admission: waits while handlers hold too much request memory.
+        // `cost` fits in u32 because `max_memory` does.
+        let permit = tokio::select! {
+            biased;
+            () = shared.shutdown.cancelled() => return,
+            permit = shared.memory.clone().acquire_many_owned(cost as u32) => {
+                permit.expect("memory semaphore is never closed")
+            }
+        };
+
+        // `0` means "no timeout"; an overflowing deadline is as good as none.
+        let deadline = (frame.timeout_ms != 0)
+            .then(|| received.checked_add(Duration::from_millis(frame.timeout_ms)))
+            .flatten();
+
+        let request = Request {
+            verb: frame.verb,
+            msg_id: frame.msg_id,
+            payload: frame.payload,
+            deadline,
+            conn: conn.clone(),
+        };
+
+        tokio::spawn(run(handler, request, tx.clone(), permit));
+    }
+}
+
+/// Run one handler and queue its reply.
+async fn run(
+    handler: Handler,
+    request: Request,
+    tx: mpsc::Sender<ResponseFrame>,
+    _permit: OwnedSemaphorePermit,
+) {
+    // The caller has given up, so the work and the reply would be wasted
+    // (server guide §5 step 4). Only possible after waiting for admission.
+    if request.deadline.is_some_and(|d| d <= Instant::now()) {
+        return;
+    }
+
+    let msg_id = request.msg_id;
+    let start = Instant::now();
+
+    let Some(reply) = handler(request).await else {
+        return;
+    };
+
+    // Too long for u32 µs (~71 min) is reported as "not measured".
+    let duration = u32::try_from(start.elapsed().as_micros()).unwrap_or(HANDLER_DURATION_UNKNOWN);
+
+    let frame = match reply {
+        Ok(payload) => ResponseFrame {
+            msg_id,
+            handler_duration: Some(duration),
+            payload,
+        },
+        Err(e) => ResponseFrame {
+            msg_id: -msg_id,
+            handler_duration: Some(duration),
+            payload: e.encode(),
+        },
+    };
+
+    // A closed queue means the connection failed; nobody is left to tell.
+    let _ = tx.send(frame).await;
+}
+
+/// An exception reply for a request no handler ran for.
+fn exception(msg_id: i64, e: RemoteException) -> ResponseFrame {
+    ResponseFrame {
+        msg_id: -msg_id,
+        handler_duration: Some(HANDLER_DURATION_UNKNOWN),
+        payload: e.encode(),
+    }
+}
+
+/// Write queued replies, flushing once per batch, until every sender is
+/// gone; then shut the write side down.
+async fn write_replies<W: AsyncWrite + Unpin>(
+    mut replies: FramedWrite<W, CompressionCodec<ResponseCodec>>,
+    mut rx: mpsc::Receiver<ResponseFrame>,
+) {
+    let mut batch = Vec::with_capacity(MAX_BATCH);
+
+    while rx.recv_many(&mut batch, MAX_BATCH).await > 0 {
+        for frame in batch.drain(..) {
+            if replies.feed(frame).await.is_err() {
+                return;
+            }
+        }
+
+        if replies.flush().await.is_err() {
+            return;
+        }
+    }
+
+    let _ = replies.close().await;
+}
+
+/// Negotiate a stream connection and park it for its parent's handlers.
+async fn accept_stream(
+    shared: &Shared,
+    read: OwnedReadHalf,
+    mut write: OwnedWriteHalf,
+    offer: &Features,
+    parent: u64,
+) {
+    // Without streaming we handed out no ids, so any parent is unknown.
+    if !shared.config.streaming {
+        return;
+    }
+
+    let id = shared.next_connection_id();
+
+    // Reserve the id before replying: once the client has the reply it may
+    // pass the id in a call on the parent right away.
+    {
+        let mut registry = shared.registry.lock().unwrap();
+
+        // Unknown or already closed parent: refuse by hanging up, like the
+        // reference server does before replying.
+        if !registry.parents.contains(&parent) {
+            return;
+        }
+
+        registry
+            .streams
+            .insert(id, PendingStream { parent, conn: None });
+    }
+
+    let (reply, compression) = shared.config.negotiate(offer, Some(id));
+
+    if write_negotiation(&mut write, &reply).await.is_err() {
+        shared.registry.lock().unwrap().streams.remove(&id);
+        shared.stream_ready.notify_waiters();
+        return;
+    }
+
+    let layout = FrameLayout::new(&reply, shared.config.max_frame_size);
+    let stream = StreamConnection::new(read, write, layout, compression, StreamId(id));
+
+    // The slot is gone if the parent closed meanwhile; dropping the
+    // connection then aborts the stream.
+    if let Some(slot) = shared.registry.lock().unwrap().streams.get_mut(&id) {
+        slot.conn = Some(stream);
+    }
+
+    shared.stream_ready.notify_waiters();
+}
+
+/// Take the stream `id` if it belongs to the call connection `parent`,
+/// waiting while its negotiation finishes.
+pub(super) async fn take_stream(
+    shared: &Shared,
+    parent: Option<u64>,
+    id: StreamId,
+) -> Option<TcpStreamConnection> {
+    loop {
+        // Registered before looking, so a wakeup between the look and the
+        // wait isn't lost.
+        let ready = shared.stream_ready.notified();
+        tokio::pin!(ready);
+        ready.as_mut().enable();
+
+        {
+            let mut registry = shared.registry.lock().unwrap();
+            let slot = registry.streams.get_mut(&id.0)?;
+
+            if Some(slot.parent) != parent {
+                return None;
+            }
+
+            if let Some(stream) = slot.conn.take() {
+                registry.streams.remove(&id.0);
+                return Some(stream);
+            }
+        }
+
+        ready.await;
+    }
+}
+
+/// Mark the call connection `id` closed and drop its unclaimed streams.
+fn forget_parent(shared: &Shared, id: u64) {
+    let mut registry = shared.registry.lock().unwrap();
+
+    registry.parents.remove(&id);
+    registry.streams.retain(|_, s| s.parent != id);
+
+    drop(registry);
+
+    // Handlers waiting on a dropped reservation must see it gone.
+    shared.stream_ready.notify_waiters();
+}
