@@ -76,9 +76,37 @@
 //! connection. Dropping the [`Server`] starts the same shutdown without
 //! waiting for it. Streams already claimed by handlers are theirs and are
 //! not closed.
+//!
+//! # Raw connections
+//!
+//! [`ServerBuilder::handshake_raw`] negotiates over any transport and hands
+//! back a `Stream` of request frames and a `Sink` of replies, for a caller
+//! that wants to dispatch calls itself.
+//!
+//! ```no_run
+//! # async fn f(socket: tokio::net::TcpStream) -> seastar_rpc::rpc::Result<()> {
+//! use futures_util::{SinkExt, StreamExt};
+//! use seastar_rpc::rpc::Server;
+//! use seastar_rpc::rpc::raw::ResponseFrame;
+//! use seastar_rpc::rpc::server::RawServerConnection;
+//!
+//! let (read, write) = socket.into_split();
+//! let RawServerConnection { mut requests, mut replies, .. } =
+//!     Server::builder().handshake_raw(read, write).await?;
+//!
+//! // Echo every payload back.
+//! while let Some(req) = requests.next().await {
+//!     let req = req?;
+//!     replies
+//!         .send(ResponseFrame { msg_id: req.msg_id, handler_duration: None, payload: req.payload })
+//!         .await?;
+//! }
+//! # Ok(()) }
+//! ```
 
 mod builder;
 mod connection;
+mod raw;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -91,6 +119,7 @@ use tokio_util::sync::CancellationToken;
 pub use self::builder::ServerBuilder;
 use self::builder::Shared;
 pub use self::connection::TcpStreamConnection;
+pub use self::raw::{RawReplies, RawRequests, RawServerConnection};
 use crate::rpc::codec::exception::RemoteException;
 use crate::rpc::codec::negotiation::Features;
 use crate::rpc::codec::serialize::{Decode, from_payload};
