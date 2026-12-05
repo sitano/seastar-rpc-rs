@@ -121,6 +121,7 @@ async fn handle(shared: Arc<Shared>, socket: TcpStream, peer: SocketAddr) {
         let conn = Arc::new(ConnInfo {
             id,
             peer,
+            features: reply,
             shared: shared.clone(),
         });
 

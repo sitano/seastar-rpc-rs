@@ -92,6 +92,7 @@ pub use self::builder::ServerBuilder;
 use self::builder::Shared;
 pub use self::connection::TcpStreamConnection;
 use crate::rpc::codec::exception::RemoteException;
+use crate::rpc::codec::negotiation::Features;
 use crate::rpc::codec::serialize::{Decode, from_payload};
 use crate::rpc::error::{DecodeError, Error, Result};
 use crate::rpc::stream::{ConnectionId, StreamId};
@@ -157,6 +158,8 @@ pub struct Request {
 struct ConnInfo {
     id: Option<u64>,
     peer: SocketAddr,
+    /// What the server replied to the client's negotiation.
+    features: Features,
     shared: Arc<Shared>,
 }
 
@@ -165,6 +168,7 @@ impl std::fmt::Debug for ConnInfo {
         f.debug_struct("ConnInfo")
             .field("id", &self.id)
             .field("peer", &self.peer)
+            .field("features", &self.features)
             .finish_non_exhaustive()
     }
 }
@@ -189,6 +193,14 @@ impl Request {
     #[must_use]
     pub fn connection_id(&self) -> Option<ConnectionId> {
         self.conn.id.map(ConnectionId)
+    }
+
+    /// Features negotiated on this connection, as the server sent them.
+    /// `isolation` is the client's `ISOLATION` cookie, which a Seastar
+    /// server uses to pick the scheduling group for the connection's calls.
+    #[must_use]
+    pub fn features(&self) -> &Features {
+        &self.conn.features
     }
 
     /// Claim the stream connection `id`, which a call passes for an

@@ -23,6 +23,7 @@ const ECHO: Verb = 15;
 const DEADLINE: Verb = 30;
 const DOUBLE: Verb = 18;
 const MISSING: Verb = 99;
+const COOKIE: Verb = 31;
 
 fn builder() -> ServerBuilder {
     Server::builder()
@@ -39,6 +40,10 @@ fn builder() -> ServerBuilder {
         })
         .handler(DEADLINE, |req| async move {
             Ok(to_payload(&req.deadline.is_some()))
+        })
+        .handler(COOKIE, |req| async move {
+            let cookie = req.features().isolation.clone().unwrap_or_default();
+            Ok(to_payload(&cookie))
         })
         .handler(DOUBLE, |req| async move {
             let id: StreamId = req.decode()?;
@@ -104,6 +109,15 @@ async fn negotiated_features() {
     assert!(f.timeout && f.handler_duration);
     assert!(f.compress.is_none());
     assert_eq!(client.connection_id(), Some(ConnectionId(1 << 16)));
+    assert_eq!(client.call::<_, Bytes>(COOKIE, ()).await.unwrap(), "");
+
+    // Handlers see the client's isolation cookie.
+    let c = Client::builder()
+        .isolation_cookie("statement")
+        .connect(_server.local_addr())
+        .await
+        .unwrap();
+    assert_eq!(c.call::<_, Bytes>(COOKIE, ()).await.unwrap(), "statement");
 
     // Each connection gets a fresh id.
     let (server, _) = start(builder().streaming(false)).await;
