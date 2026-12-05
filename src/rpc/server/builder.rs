@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::fmt::Display;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::FutureExt;
@@ -43,6 +44,7 @@ pub struct ServerBuilder {
     pub(super) max_frame_size: usize,
     pub(super) max_memory: usize,
     pub(super) reply_queue: usize,
+    pub(super) negotiation_timeout: Option<Duration>,
     accept_timeout: bool,
     accept_handler_duration: bool,
     compression: Vec<Compression>,
@@ -56,6 +58,7 @@ impl std::fmt::Debug for ServerBuilder {
             .field("max_frame_size", &self.max_frame_size)
             .field("max_memory", &self.max_memory)
             .field("reply_queue", &self.reply_queue)
+            .field("negotiation_timeout", &self.negotiation_timeout)
             .field("accept_timeout", &self.accept_timeout)
             .field("accept_handler_duration", &self.accept_handler_duration)
             .field("compression", &self.compression)
@@ -71,6 +74,7 @@ impl Default for ServerBuilder {
             max_frame_size: 16 * 1024 * 1024,
             max_memory: 64 * 1024 * 1024,
             reply_queue: 1024,
+            negotiation_timeout: None,
             accept_timeout: true,
             accept_handler_duration: true,
             compression: Vec::new(),
@@ -175,6 +179,15 @@ impl ServerBuilder {
     #[must_use]
     pub fn reply_queue(mut self, capacity: usize) -> Self {
         self.reply_queue = capacity.max(1);
+        self
+    }
+
+    /// How long a new connection may take to send its negotiation frame
+    /// before the server hangs up (default: no limit). Without one, a peer
+    /// that connects and stays silent holds a task until shutdown.
+    #[must_use]
+    pub fn negotiation_timeout(mut self, timeout: Duration) -> Self {
+        self.negotiation_timeout = Some(timeout);
         self
     }
 

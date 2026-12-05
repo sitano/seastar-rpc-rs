@@ -35,7 +35,7 @@ See [Features](#features).
 | Serialization | `Encode` / `Decode` for integers, floats, `bool`, strings, byte buffers, tuples, trailing `Option`; implement them for your own types |
 | Streaming | `open_stream`: `rpc::sink` / `rpc::source` streams on their own connection (`STREAM_PARENT`), passed to verbs as a `StreamId`, both directions, EOS close, compressed like calls |
 | Raw layer | `Sink` of request frames with caller-chosen `msg_id`s and a `Stream` of every response, no pending-call table |
-| Server | `Server::builder()`: typed or raw handlers per verb, no-wait verbs, `UNKNOWN_VERB` and `USER` exceptions, each call on its own task, accepts `TIMEOUT`, `HANDLER_DURATION`, `ISOLATION` (echoed, handlers see it in `req.features()`) and `COMPRESS`, sends `CONNECTION_ID` and hands stream connections to handlers, `max_memory` admission, graceful shutdown |
+| Server | `Server::builder()`: typed or raw handlers per verb, no-wait verbs, `UNKNOWN_VERB` and `USER` exceptions, each call on its own task, accepts `TIMEOUT`, `HANDLER_DURATION`, `ISOLATION` (echoed, handlers see it in `req.features()`) and `COMPRESS`, sends `CONNECTION_ID` and hands stream connections to handlers, `max_memory` admission, negotiation timeout, graceful shutdown |
 | Limits | Connect timeout, max frame size, bounded request queue |
 
 ### Not supported yet
