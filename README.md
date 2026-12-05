@@ -225,6 +225,16 @@ Streams arrive as their own connections; a handler claims one with
 | [`client.rs`](examples/client.rs) | Command-line client for one verb (`make example ARGS="2 3 4"`) |
 | [`server.rs`](examples/server.rs) | The C++ reference server's verb table in Rust (`make rust-server`), so the C++ client, these examples and the interop tests can run against it |
 
+Server examples start their own server on a free port and call it from a
+client in the same process, so they need no C++ server (`make
+server-examples` runs them):
+
+| Example | Shows |
+|---|---|
+| [`server_calls.rs`](examples/server_calls.rs) | `verb`, `handler` (peer, connection id, features, deadline), `no_wait_handler`, handler errors as remote exceptions, unknown verbs, compression, `shutdown` |
+| [`server_streaming.rs`](examples/server_streaming.rs) | A verb that claims a stream with `take_stream`, serves it on its own task and writes back every int doubled |
+| [`server_raw.rs`](examples/server_raw.rs) | `ServerBuilder::handshake_raw` over an in-memory pipe: reads request frames and writes replies and exception frames by hand |
+
 ```sh
 cargo run --release --example batches -- 127.0.0.1:10000
 ```

@@ -12,6 +12,7 @@ Rust (edition 2024, MSRV 1.85) client/server for the C++ Seastar RPC wire protoc
 - `make fmt` / `make fmt-check`
 - `make ci` — what CI runs: fmt-check, lint, test, doc
 - Single test: `cargo test --test fake_server <name>`, or `cargo test --lib <name>` for unit tests in `src/`
+- `make server-examples` — `examples/server_{calls,streaming,raw}.rs`, one per server feature; each runs its own server and client in one process, no C++ needed
 
 Needs the C++ reference server (`make seastar-server`, listens on `127.0.0.1:10000`; requires a Seastar build, see `examples/seastar/HACKING.md`, default `~/Projects/seastar/build/debug`):
 
