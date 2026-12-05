@@ -94,9 +94,18 @@ async fn handle(shared: Arc<Shared>, socket: TcpStream, peer: SocketAddr) {
 
     let (mut read, mut write) = socket.into_split();
 
+    let timeout = shared.config.negotiation_timeout;
+    let timed_out = async {
+        match timeout {
+            Some(t) => tokio::time::sleep(t).await,
+            None => std::future::pending().await,
+        }
+    };
+
     // A peer that never negotiates must not hold up shutdown.
     let offer = tokio::select! {
         () = shared.shutdown.cancelled() => return,
+        () = timed_out => return,
         offer = read_negotiation(&mut read) => match offer {
             Ok(offer) => offer,
             Err(_) => return,

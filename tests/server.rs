@@ -417,3 +417,32 @@ async fn shutdown_with_idle_unnegotiated_peer() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn silent_peer_dropped_after_negotiation_timeout() {
+    use tokio::io::AsyncReadExt;
+
+    let server = builder()
+        .negotiation_timeout(Duration::from_millis(50))
+        .bind("127.0.0.1:0")
+        .await
+        .unwrap();
+
+    let mut idle = tokio::net::TcpStream::connect(server.local_addr())
+        .await
+        .unwrap();
+
+    // The server hangs up without a word: EOF, not a negotiation reply.
+    let n = tokio::time::timeout(Duration::from_secs(5), idle.read(&mut [0; 1]))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(n, 0);
+
+    // A prompt client is unaffected.
+    let c = Client::builder()
+        .connect(server.local_addr())
+        .await
+        .unwrap();
+    assert_eq!(c.call::<_, i32>(ADD, (1, 2)).await.unwrap(), 3);
+}
