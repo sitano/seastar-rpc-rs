@@ -24,15 +24,12 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, mpsc};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
-use tokio_util::codec::{FramedRead, FramedWrite};
 
-use crate::rpc::codec::compress::CompressionCodec;
 use crate::rpc::codec::exception::RemoteException;
-use crate::rpc::codec::frame::{
-    FrameLayout, HANDLER_DURATION_UNKNOWN, RequestCodec, ResponseCodec, ResponseFrame,
-};
+use crate::rpc::codec::frame::{FrameLayout, HANDLER_DURATION_UNKNOWN, ResponseFrame};
 use crate::rpc::codec::negotiation::{Features, read_negotiation, write_negotiation};
 use crate::rpc::server::builder::{Handler, Shared};
+use crate::rpc::server::raw::{RawReplies, RawRequests};
 use crate::rpc::server::{ConnInfo, Request};
 use crate::rpc::stream::{StreamConnection, StreamId};
 
@@ -134,14 +131,8 @@ async fn handle(shared: Arc<Shared>, socket: TcpStream, peer: SocketAddr) {
             shared: shared.clone(),
         });
 
-        let requests = FramedRead::new(
-            read,
-            CompressionCodec::new(RequestCodec::new(layout), layout, compression),
-        );
-        let replies = FramedWrite::new(
-            write,
-            CompressionCodec::new(ResponseCodec::new(layout), layout, compression),
-        );
+        let requests = RawRequests::new(read, layout, compression);
+        let replies = RawReplies::new(write, layout, compression);
 
         serve_calls(conn, requests, replies).await;
     } else if let Some(id) = id {
@@ -151,11 +142,8 @@ async fn handle(shared: Arc<Shared>, socket: TcpStream, peer: SocketAddr) {
 
 /// Read requests and write replies until the peer hangs up, the connection
 /// fails or the server shuts down, then wait for running handlers to reply.
-async fn serve_calls<R, W>(
-    conn: Arc<ConnInfo>,
-    requests: FramedRead<R, CompressionCodec<RequestCodec>>,
-    replies: FramedWrite<W, CompressionCodec<ResponseCodec>>,
-) where
+async fn serve_calls<R, W>(conn: Arc<ConnInfo>, requests: RawRequests<R>, replies: RawReplies<W>)
+where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
@@ -186,7 +174,7 @@ async fn serve_calls<R, W>(
 
 async fn read_requests<R: AsyncRead + Unpin>(
     conn: &Arc<ConnInfo>,
-    mut requests: FramedRead<R, CompressionCodec<RequestCodec>>,
+    mut requests: RawRequests<R>,
     tx: mpsc::Sender<ResponseFrame>,
 ) {
     let shared = &conn.shared;
@@ -310,7 +298,7 @@ fn exception(msg_id: i64, e: RemoteException) -> ResponseFrame {
 /// Write queued replies, flushing once per batch, until every sender is
 /// gone; then shut the write side down.
 async fn write_replies<W: AsyncWrite + Unpin>(
-    mut replies: FramedWrite<W, CompressionCodec<ResponseCodec>>,
+    mut replies: RawReplies<W>,
     mut rx: mpsc::Receiver<ResponseFrame>,
 ) {
     let mut batch = Vec::with_capacity(MAX_BATCH);

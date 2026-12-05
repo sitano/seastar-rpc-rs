@@ -446,3 +446,66 @@ async fn silent_peer_dropped_after_negotiation_timeout() {
         .unwrap();
     assert_eq!(c.call::<_, i32>(ADD, (1, 2)).await.unwrap(), 3);
 }
+
+#[tokio::test]
+async fn raw_server_over_any_transport() {
+    use futures_util::SinkExt;
+    use seastar_rpc::rpc::raw::ResponseFrame;
+    use seastar_rpc::rpc::server::RawServerConnection;
+
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+
+    let server = tokio::spawn(async move {
+        let (read, write) = tokio::io::split(server_io);
+        let RawServerConnection {
+            mut requests,
+            mut replies,
+            offer,
+            features,
+            ..
+        } = Server::builder()
+            .accept_compression([Compression::Lz4])
+            .handshake_raw(read, write)
+            .await
+            .unwrap();
+
+        assert!(offer.compress.is_some());
+        assert_eq!(features.compress.as_deref(), Some(&b"LZ4"[..]));
+        assert_eq!(features.connection_id, None);
+
+        // Echo ECHO, and answer anything else with UNKNOWN_VERB.
+        while let Some(req) = requests.next().await {
+            let req = req.unwrap();
+            let reply = if req.verb == ECHO {
+                ResponseFrame {
+                    msg_id: req.msg_id,
+                    handler_duration: None,
+                    payload: req.payload,
+                }
+            } else {
+                ResponseFrame {
+                    msg_id: -req.msg_id,
+                    handler_duration: None,
+                    payload: RemoteException::UnknownVerb(req.verb).encode(),
+                }
+            };
+            replies.send(reply).await.unwrap();
+        }
+    });
+
+    let (read, write) = tokio::io::split(client_io);
+    let client = Client::builder()
+        .offer_compression([Compression::Lz4])
+        .handshake(read, write)
+        .await
+        .unwrap();
+
+    let big = "x".repeat(100_000);
+    assert_eq!(client.call::<_, String>(ECHO, &big).await.unwrap(), big);
+
+    let err = client.call::<_, ()>(MISSING, ()).await.unwrap_err();
+    assert!(matches!(err, Error::UnknownVerb(MISSING)), "{err:?}");
+
+    drop(client);
+    server.await.unwrap();
+}

@@ -36,13 +36,14 @@ See [Features](#features).
 | Streaming | `open_stream`: `rpc::sink` / `rpc::source` streams on their own connection (`STREAM_PARENT`), passed to verbs as a `StreamId`, both directions, EOS close, compressed like calls |
 | Raw layer | `Sink` of request frames with caller-chosen `msg_id`s and a `Stream` of every response, no pending-call table |
 | Server | `Server::builder()`: typed or raw handlers per verb, no-wait verbs, `UNKNOWN_VERB` and `USER` exceptions, each call on its own task, accepts `TIMEOUT`, `HANDLER_DURATION`, `ISOLATION` (echoed, handlers see it in `req.features()`) and `COMPRESS`, sends `CONNECTION_ID` and hands stream connections to handlers, `max_memory` admission, negotiation timeout, graceful shutdown |
+| Raw server layer | `ServerBuilder::handshake_raw(read, write)` over any transport: a `Stream` of request frames and a `Sink` of replies, no handler table, no streams |
 | Limits | Connect timeout, max frame size, bounded request queue |
 
 ### Not supported yet
 
 | Area | Status |
 |---|---|
-| Server transports | TCP only (`bind` / `serve`); no handshake over an arbitrary transport, no sharding across listeners |
+| Server transports | `Server` serves TCP only (`bind` / `serve`); other transports get the raw layer, without handlers or streams; no sharding across listeners |
 | Custom compressors | Only the built-in `LZ4` / `LZ4_FRAGMENTED`; no pluggable compressor and no out-of-band empty frames sent (received ones are skipped) |
 | Stream abort on close | Closing a `Client` doesn't abort its open streams; the server aborts them, which ends their sources with `Closed` |
 | Connection management | Reconnect, connection pools, load balancing |
