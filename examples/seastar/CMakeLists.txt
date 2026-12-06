@@ -73,3 +73,6 @@ target_link_libraries(rpc_server PRIVATE Seastar::seastar)
 
 add_executable(rpc_client rpc_client.cc)
 target_link_libraries(rpc_client PRIVATE Seastar::seastar)
+
+add_executable(rpc_bench rpc_bench.cc)
+target_link_libraries(rpc_bench PRIVATE Seastar::seastar)

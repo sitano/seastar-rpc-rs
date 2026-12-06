@@ -59,3 +59,35 @@ flush per item the client spends 0.64 s of a 1.0 s run in the kernel, one
 `write` per int. With 16 or more items per flush that drops to 0.01–0.06 s, the
 client is idle about 80% of the time, and the server or the round trip sets the
 rate.
+
+## Rust server against C++ server, Rust client against C++ client
+
+Setup, 2026-12-06: `make bench`, which runs every workload in each
+client-server pair. Release C++ server (`rpc_server --compress 1`, all
+shards, one per connection). The Rust server runs in the bench process on a
+tokio runtime with one worker thread, so one server core. Rust client on a
+single-threaded tokio runtime. C++ client is `rpc_bench --smp 1` with thread
+affinity off: Seastar pins shard 0 to CPU 0 by default, where the C++
+server's shard 0 already busy-polls, and sharing that core makes every round
+trip take 300 µs or more. Time per iteration, loopback, 4-byte payloads.
+
+| Workload | Rust → Rust | Rust → C++ | C++ → Rust | C++ → C++ |
+|----------|-------------|------------|------------|-----------|
+| `add/latency` | 5.5 µs | 5.3 µs | 4.7 µs | 4.7 µs |
+| `add/pipelined/16` | 33.6 µs | 14.3 µs | 32.2 µs | 10.3 µs |
+| `add/pipelined/128` | 247 µs | 75.8 µs | 228 µs | 47.3 µs |
+| `add/batch/16` | 32.9 µs | 11.2 µs | n/a | n/a |
+| `add/batch/128` | 235 µs | 50.7 µs | n/a | n/a |
+| `stream/open_close` | 37.3 µs | 68 µs | 37.4 µs | 52.4 µs |
+| `stream/seq_items/1` | 3.9 µs | 8.0 µs | 4.5 µs | 8.3 µs |
+| `stream/seq_items/16` | 24.5 µs | 34.6 µs | 37.3 µs | 42.7 µs |
+| `stream/batch_items/16` | 19.7 µs | 17.8 µs | 21.5 µs | 20.0 µs |
+| `stream/seq_items/1024` | 1.17 ms | 1.01 ms | 2.19 ms | 1.71 ms |
+| `stream/batch_items/1024` | 1.08 ms | 408 µs | 1.09 ms | 490 µs |
+
+Column headings are client → server. The C++ client has no batch API.
+
+With one request in flight the two servers are even, and the Rust server
+answers single stream items faster. With many requests or stream items in
+flight, the Rust server is 2.5–5 times slower whichever client sends them; see
+`docs/PERF_server_P2_pipelined_throughput.md`.
