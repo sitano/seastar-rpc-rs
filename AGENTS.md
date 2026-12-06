@@ -17,6 +17,7 @@ Rust (edition 2024, MSRV 1.85) client/server for the C++ Seastar RPC wire protoc
 Needs the C++ reference server (`make seastar-server`, listens on `127.0.0.1:10000`; requires a Seastar build, see `examples/seastar/HACKING.md`, default `~/Projects/seastar/build/debug`):
 
 - `make test-interop` — `tests/interop.rs`, all `#[ignore]`d and run with `--ignored`, `SEASTAR_RPC_ADDR` picks the server
+- `make test-interop-server` — `tests/interop_server.rs`, the C++ `rpc_client` (`SEASTAR_RPC_CLIENT`, needs `make seastar`, not the running server) against the Rust server with the C++ verb table, which it includes from `examples/server.rs`
 - `make bench` — criterion `benches/call.rs` and `benches/stream.rs`, skip if the server is unreachable
 - `make examples`, `make example ARGS="2 3 4"`
 - `make rust-server` — the Rust server with the C++ verb table (`examples/server.rs`) on `SEASTAR_RPC_ADDR`; `make test-interop`, `make examples` and the C++ `rpc_client` work against it too
