@@ -18,6 +18,11 @@ use futures_util::future::join_all;
 use seastar_rpc::rpc::Client;
 use tokio::runtime::Runtime;
 
+// jemalloc for steadier numbers under many threads than the system allocator.
+#[cfg(not(any(dhat_heap, target_env = "msvc")))]
+#[global_allocator]
+static JEMALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 const ADD: u64 = 16;
 
 fn runtime() -> Runtime {
