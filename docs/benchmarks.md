@@ -78,16 +78,25 @@ trip take 300 µs or more. Time per iteration, loopback, 4-byte payloads.
 | `add/pipelined/128` | 247 µs | 75.8 µs | 228 µs | 47.3 µs |
 | `add/batch/16` | 32.9 µs | 11.2 µs | n/a | n/a |
 | `add/batch/128` | 235 µs | 50.7 µs | n/a | n/a |
-| `stream/open_close` | 37.3 µs | 68 µs | 37.4 µs | 52.4 µs |
-| `stream/seq_items/1` | 3.9 µs | 8.0 µs | 4.5 µs | 8.3 µs |
-| `stream/seq_items/16` | 24.5 µs | 34.6 µs | 37.3 µs | 42.7 µs |
-| `stream/batch_items/16` | 19.7 µs | 17.8 µs | 21.5 µs | 20.0 µs |
-| `stream/seq_items/1024` | 1.17 ms | 1.01 ms | 2.19 ms | 1.71 ms |
-| `stream/batch_items/1024` | 1.08 ms | 408 µs | 1.09 ms | 490 µs |
+| `stream/open_close` | 38.1 µs | 68 µs | 34.3 µs | 50.5 µs |
+| `stream/seq_items/1` | 3.8 µs | 8.0 µs | 4.3 µs | 8.3 µs |
+| `stream/seq_items/16` | 20.5 µs | 34.7 µs | 36.5 µs | 42.8 µs |
+| `stream/batch_items/16` | 5.7 µs | 17.8 µs | 8.1 µs | 20.0 µs |
+| `stream/seq_items/1024` | 1.14 ms | 1.00 ms | 2.18 ms | 1.72 ms |
+| `stream/batch_items/1024` | 80 µs | 408 µs | 213 µs | 488 µs |
 
 Column headings are client → server. The C++ client has no batch API.
 
-With one request in flight the two servers are even, and the Rust server
-answers single stream items faster. With many requests or stream items in
-flight, the Rust server is 2.5–5 times slower whichever client sends them; see
-`docs/PERF_server_P2_pipelined_throughput.md`.
+With one request in flight the two servers are even. With many calls in
+flight the Rust server is 2.5–5 times slower whichever client sends them; see
+`docs/PERF_server_P2_pipelined_throughput.md`. Streams go the other way: the
+Rust server answers single items about twice as fast, and batched items
+2.5–5 times as fast.
+
+Stream rows were re-measured after the doubling verb in `examples/server.rs`
+stopped flushing after every item. It now queues replies with `feed_item` and
+flushes once no more input is waiting, the way Seastar's send loop batches
+writes. Before, `batch_items/1024` took 1.08 ms on the Rust server, no faster
+than `seq_items/1024`: the handler made one `write()` per item, however the
+client sent them. `seq_items` barely moved, since there the client flushes
+every item.
