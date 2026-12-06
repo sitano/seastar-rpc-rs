@@ -6,17 +6,21 @@
 //! stream in the [`Registry`] for a handler on the parent to claim.
 //!
 //! A call connection reads requests and writes replies concurrently in one
-//! task: every handler runs on its own task and queues its reply, and the
-//! writer drains the queue, flushing once per batch. Reading waits for
+//! task. Each handler is polled once in that task, and only one that has to
+//! wait moves to a task of its own; replies go through one queue, and the
+//! writer drains it, flushing once per batch. Reading waits for
 //! memory admission before taking the next frame, which is how a busy
 //! server pushes back on the socket.
 
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 use bytes::Bytes;
+use futures_util::future::BoxFuture;
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
@@ -28,9 +32,9 @@ use tokio::time::Instant;
 use crate::rpc::codec::exception::RemoteException;
 use crate::rpc::codec::frame::{FrameLayout, HANDLER_DURATION_UNKNOWN, ResponseFrame};
 use crate::rpc::codec::negotiation::{Features, read_negotiation, write_negotiation};
-use crate::rpc::server::builder::{Handler, Shared};
+use crate::rpc::server::builder::Shared;
 use crate::rpc::server::raw::{RawReplies, RawRequests};
-use crate::rpc::server::{ConnInfo, Request};
+use crate::rpc::server::{ConnInfo, Reply, Request};
 use crate::rpc::stream::{StreamConnection, StreamId};
 
 /// Most replies written before one flush.
@@ -242,34 +246,72 @@ async fn read_requests<R: AsyncRead + Unpin>(
             conn: conn.clone(),
         };
 
-        tokio::spawn(run(handler, request, tx.clone(), permit));
+        // The caller has given up, so the work and the reply would be wasted
+        // (server guide §5 step 4). Only possible after waiting for admission.
+        if request.deadline.is_some_and(|d| d <= Instant::now()) {
+            continue;
+        }
+
+        let msg_id = request.msg_id;
+        let start = Instant::now();
+        let mut call = handler(request);
+
+        // Poll the handler once here: most finish on the first poll, and
+        // then they need no task and no wakeup, and their replies leave in
+        // one flush with the others from the same read. Only a handler that
+        // waits gets a task of its own.
+        //
+        // A panic is caught so it ends only this call, as it would on the
+        // handler's own task: the call gets no reply.
+        let first = std::future::poll_fn(|cx| {
+            Poll::Ready(panic::catch_unwind(AssertUnwindSafe(|| {
+                call.as_mut().poll(cx)
+            })))
+        })
+        .await;
+
+        match first {
+            Ok(Poll::Ready(reply)) => {
+                drop(permit);
+
+                // No let chain: the MSRV (1.85) predates them.
+                if let Some(frame) = reply_frame(msg_id, start, reply) {
+                    if tx.send(frame).await.is_err() {
+                        return;
+                    }
+                }
+            }
+            Ok(Poll::Pending) => {
+                tokio::spawn(run(call, msg_id, start, tx.clone(), permit));
+            }
+            Err(_) => {}
+        }
     }
 }
 
-/// Run one handler and queue its reply.
+/// Finish a handler that did not complete on its first poll, and queue its
+/// reply.
 async fn run(
-    handler: Handler,
-    request: Request,
+    call: BoxFuture<'static, Option<Reply>>,
+    msg_id: i64,
+    start: Instant,
     tx: mpsc::Sender<ResponseFrame>,
     _permit: OwnedSemaphorePermit,
 ) {
-    // The caller has given up, so the work and the reply would be wasted
-    // (server guide §5 step 4). Only possible after waiting for admission.
-    if request.deadline.is_some_and(|d| d <= Instant::now()) {
-        return;
+    if let Some(frame) = reply_frame(msg_id, start, call.await) {
+        // A closed queue means the connection failed; nobody is left to tell.
+        let _ = tx.send(frame).await;
     }
+}
 
-    let msg_id = request.msg_id;
-    let start = Instant::now();
-
-    let Some(reply) = handler(request).await else {
-        return;
-    };
+/// The reply frame for a handler's result, `None` for a one-way call.
+fn reply_frame(msg_id: i64, start: Instant, reply: Option<Reply>) -> Option<ResponseFrame> {
+    let reply = reply?;
 
     // Too long for u32 µs (~71 min) is reported as "not measured".
     let duration = u32::try_from(start.elapsed().as_micros()).unwrap_or(HANDLER_DURATION_UNKNOWN);
 
-    let frame = match reply {
+    Some(match reply {
         Ok(payload) => ResponseFrame {
             msg_id,
             handler_duration: Some(duration),
@@ -280,10 +322,7 @@ async fn run(
             handler_duration: Some(duration),
             payload: e.encode(),
         },
-    };
-
-    // A closed queue means the connection failed; nobody is left to tell.
-    let _ = tx.send(frame).await;
+    })
 }
 
 /// An exception reply for a request no handler ran for.
@@ -304,6 +343,26 @@ async fn write_replies<W: AsyncWrite + Unpin>(
     let mut batch = Vec::with_capacity(MAX_BATCH);
 
     while rx.recv_many(&mut batch, MAX_BATCH).await > 0 {
+        // A handler's reply wakes this task, and tokio runs a task it just
+        // woke next, ahead of the other handlers already queued. Flushing now
+        // would write one reply per syscall. While other handlers still hold
+        // a sender (the reader holds one more) and stepping aside brought in
+        // more replies, step aside again, so the ready ones join this flush.
+        // A lone call doesn't wait.
+        while batch.len() < MAX_BATCH && rx.sender_strong_count() > 1 {
+            tokio::task::yield_now().await;
+
+            let before = batch.len();
+            while batch.len() < MAX_BATCH {
+                let Ok(frame) = rx.try_recv() else { break };
+                batch.push(frame);
+            }
+
+            if batch.len() == before {
+                break;
+            }
+        }
+
         for frame in batch.drain(..) {
             if replies.feed(frame).await.is_err() {
                 return;

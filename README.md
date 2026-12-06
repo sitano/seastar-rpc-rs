@@ -263,8 +263,8 @@ Layers, each usable on its own:
   reader task (matches replies to callers); `Batch` sends a group of
   requests as one queue message.
 - `Server` — one task per connection that negotiates, reads requests and
-  writes replies; each call runs on its own task and replies are flushed
-  in batches. Stream connections wait in a registry until a handler on
+  writes replies; each handler is polled once on that task and gets its
+  own task only if it has to wait, and replies are flushed in batches. Stream connections wait in a registry until a handler on
   their parent connection claims them.
 
 ## Testing
