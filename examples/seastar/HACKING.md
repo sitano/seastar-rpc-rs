@@ -75,7 +75,9 @@ cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++
 cmake --build build
 ```
 
-This produces `build/rpc_server` and `build/rpc_client`.
+This produces `build/rpc_server`, `build/rpc_client` and `build/rpc_bench`.
+`rpc_bench` is the C++ client of `benches/cpp_client.rs`: it runs the bench
+workloads on command from stdin, see the top of `rpc_bench.cc`.
 
 From the repository root, `make seastar SEASTAR_MODE=release` (or
 `make seastar-release`, likewise for the other modes) builds into

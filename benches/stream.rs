@@ -1,7 +1,6 @@
-//! Stream benchmarks against the C++ reference server in `examples/seastar`.
-//!
-//! Opt-in: build and start the server (see `examples/seastar/HACKING.md`),
-//! then run
+//! Stream benchmarks of the Rust client against the Rust server
+//! (in-process) and the C++ reference server in `examples/seastar` (when
+//! reachable, see `common`).
 //!
 //! ```text
 //! SEASTAR_RPC_ADDR=127.0.0.1:10000 cargo bench --bench stream
@@ -11,17 +10,14 @@
 //! server prints nothing): writes back every int doubled on the same stream
 //! and closes after our EOS.
 
+mod common;
+
 use std::time::{Duration, Instant};
 
-use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
+use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use seastar_rpc::rpc::{Client, StreamConnection, StreamId, Verb};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::runtime::Runtime;
-
-// jemalloc for steadier numbers under many threads than the system allocator.
-#[cfg(not(any(dhat_heap, target_env = "msvc")))]
-#[global_allocator]
-static JEMALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 const DOUBLE: Verb = 19;
 
@@ -34,21 +30,14 @@ fn runtime() -> Runtime {
         .unwrap()
 }
 
-fn connect(rt: &Runtime) -> Option<Client> {
-    let addr = std::env::var("SEASTAR_RPC_ADDR").unwrap_or_else(|_| "127.0.0.1:10000".into());
-    let res = rt.block_on(
+fn connect(rt: &Runtime, addr: &str) -> Client {
+    rt.block_on(
         Client::builder()
             .connect_timeout(Duration::from_secs(3))
             .default_timeout(Duration::from_secs(5))
-            .connect(&addr),
-    );
-    match res {
-        Ok(c) => Some(c),
-        Err(e) => {
-            eprintln!("skipping: can't connect to C++ rpc_server at {addr}: {e}");
-            None
-        }
-    }
+            .connect(addr),
+    )
+    .unwrap()
 }
 
 /// Open a stream and hand it to the doubling verb.
@@ -102,65 +91,79 @@ async fn round_batch(s: &mut Stream, n: i32) {
     tokio::join!(send, receive);
 }
 
+async fn close(mut s: Stream) {
+    s.sink.close().await.unwrap();
+    assert_eq!(s.source.recv_item::<i32>().await.unwrap(), None);
+}
+
 fn bench_stream(cr: &mut Criterion) {
     let rt = runtime();
-    let Some(client) = connect(&rt) else {
-        return;
-    };
-
-    let mut g = cr.benchmark_group("stream");
+    let targets = common::targets();
+    let clients: Vec<_> = targets
+        .iter()
+        .map(|t| (t.id("rust"), connect(&rt, &t.addr)))
+        .collect();
 
     // Whole stream life with no items: connect, negotiate, verb call, EOS
     // both ways.
+    let mut g = cr.benchmark_group("stream/open_close");
     g.throughput(Throughput::Elements(1));
-    g.bench_function("open_close", |b| {
-        b.to_async(&rt).iter(|| async {
-            let mut s = open(&client).await;
-            s.sink.close().await.unwrap();
-            assert_eq!(s.source.recv_item::<i32>().await.unwrap(), None);
+    for (id, client) in &clients {
+        g.bench_function(id, |b| {
+            b.to_async(&rt)
+                .iter(|| async { close(open(client).await).await });
         });
-    });
+    }
+    g.finish();
 
     // `n` items over one long-lived stream; `n = 1` is the item round trip.
     for n in [1usize, 16, 1024] {
-        let mut s = rt.block_on(open(&client));
         let items = i32::try_from(n).unwrap();
+        let mut streams: Vec<_> = clients
+            .iter()
+            .map(|(id, client)| (id, rt.block_on(open(client))))
+            .collect();
 
+        let mut g = cr.benchmark_group(format!("stream/seq_items/{n}"));
         g.throughput(Throughput::Elements(n as u64));
-        g.bench_with_input(BenchmarkId::new("seq_items", n), &n, |b, _| {
+        for (id, s) in &mut streams {
             // `iter_custom` so the stream can be borrowed mutably across
             // iterations.
-            b.iter_custom(|iters| {
-                rt.block_on(async {
-                    let started = Instant::now();
-                    for _ in 0..iters {
-                        round_seq(&mut s, items).await;
-                    }
-                    started.elapsed()
-                })
+            g.bench_function(*id, |b| {
+                b.iter_custom(|iters| {
+                    rt.block_on(async {
+                        let started = Instant::now();
+                        for _ in 0..iters {
+                            round_seq(s, items).await;
+                        }
+                        started.elapsed()
+                    })
+                });
             });
-        });
-        g.bench_with_input(BenchmarkId::new("batch_items", n), &n, |b, _| {
-            // `iter_custom` so the stream can be borrowed mutably across
-            // iterations.
-            b.iter_custom(|iters| {
-                rt.block_on(async {
-                    let started = Instant::now();
-                    for _ in 0..iters {
-                        round_batch(&mut s, items).await;
-                    }
-                    started.elapsed()
-                })
-            });
-        });
+        }
+        g.finish();
 
-        rt.block_on(async {
-            s.sink.close().await.unwrap();
-            assert_eq!(s.source.recv_item::<i32>().await.unwrap(), None);
-        });
+        let mut g = cr.benchmark_group(format!("stream/batch_items/{n}"));
+        g.throughput(Throughput::Elements(n as u64));
+        for (id, s) in &mut streams {
+            g.bench_function(*id, |b| {
+                b.iter_custom(|iters| {
+                    rt.block_on(async {
+                        let started = Instant::now();
+                        for _ in 0..iters {
+                            round_batch(s, items).await;
+                        }
+                        started.elapsed()
+                    })
+                });
+            });
+        }
+        g.finish();
+
+        for (_, s) in streams {
+            rt.block_on(close(s));
+        }
     }
-
-    g.finish();
 }
 
 criterion_group!(benches, bench_stream);

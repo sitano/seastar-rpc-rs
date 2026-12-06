@@ -38,8 +38,8 @@ test-interop: ## Run interop tests against the C++ server at SEASTAR_RPC_ADDR
 test-interop-server: ## Run the C++ client against the Rust server (needs make seastar)
 	SEASTAR_RPC_CLIENT=$(SEASTAR_BUILD)/rpc_client $(CARGO) test --test interop_server -- --ignored
 
-bench: ## Run call and stream benchmarks against the C++ server at SEASTAR_RPC_ADDR
-	SEASTAR_RPC_ADDR=$(SEASTAR_RPC_ADDR) $(CARGO) bench --bench call --bench stream
+bench: ## Run Rust and C++ client benchmarks against the Rust server and the C++ server at SEASTAR_RPC_ADDR
+	SEASTAR_RPC_ADDR=$(SEASTAR_RPC_ADDR) $(CARGO) bench --bench call --bench stream --bench cpp_client
 
 fmt: ## Format the code
 	$(CARGO) fmt --all
