@@ -41,7 +41,7 @@ with `feed_item` and flushes once.
 | seq, 1024 items | 1.00 ms | 1.02M |
 | batch, 1024 items | 411 µs | 2.49M |
 
-`cargo run --release --example streaming -- 127.0.0.1:10000 <count>`: ints
+`cargo run --release --example client_streaming -- 127.0.0.1:10000 <count>`: ints
 sent to verb 18 and read back doubled, both directions at once.
 
 | Run | Items/s |

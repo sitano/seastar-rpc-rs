@@ -57,11 +57,11 @@ example: ## Run the client example, e.g. make example ARGS="2 3 4"
 	$(CARGO) run --example client -- --server $(SEASTAR_RPC_ADDR) $(ARGS)
 
 examples: ## Run the calls, concurrent, batches, raw, streaming and serde examples against the C++ server
-	for e in calls concurrent batches raw streaming; do $(CARGO) run --release --example $$e -- $(SEASTAR_RPC_ADDR) || exit 1; done
-	$(CARGO) run --release --example serde -- --server $(SEASTAR_RPC_ADDR)
+	for e in client_calls client_concurrent client_batches client_raw client_streaming; do $(CARGO) run --release --example $$e -- $(SEASTAR_RPC_ADDR) || exit 1; done
+	$(CARGO) run --release --example client_serde -- --server $(SEASTAR_RPC_ADDR)
 
 server-examples: ## Run the server examples, each with its own server and client in one process
-	for e in server_calls server_streaming server_raw; do $(CARGO) run --release --example $$e || exit 1; done
+	for e in server_calls server_streaming server_raw server_negotiation; do $(CARGO) run --release --example $$e || exit 1; done
 
 rust-server: ## Run the Rust server with the C++ verb table on SEASTAR_RPC_ADDR
 	$(CARGO) run --release --example server -- $(SEASTAR_RPC_ADDR)

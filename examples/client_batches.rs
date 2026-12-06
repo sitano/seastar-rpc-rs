@@ -7,7 +7,7 @@
 //! Needs the C++ reference server from `examples/seastar` (`make seastar-server`).
 //!
 //! ```text
-//! cargo run --release --example batches [-- [--compress lz4|lz4_fragmented] host:port]
+//! cargo run --release --example client_batches [-- [--compress lz4|lz4_fragmented] host:port]
 //! ```
 
 use std::time::{Duration, Instant};
