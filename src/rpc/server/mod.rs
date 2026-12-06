@@ -4,9 +4,17 @@
 //! Register a handler per verb on a [`ServerBuilder`], then
 //! [`bind`](ServerBuilder::bind) or [`serve`](ServerBuilder::serve) a
 //! listener. Each connection negotiates the features its client offers
-//! that the builder accepts. Calls on one connection run concurrently, each
-//! on its own task, and replies go out in completion order. A verb with no
-//! handler gets an `UNKNOWN_VERB` exception.
+//! that the builder accepts. Calls on one connection run concurrently and
+//! replies go out in completion order. A verb with no handler gets an
+//! `UNKNOWN_VERB` exception.
+//!
+//! A handler is first polled on its connection's task, and moves to a task
+//! of its own only if it has to wait. Most handlers finish on that first
+//! poll, so a call usually costs no task, and the replies to requests that
+//! arrived together leave in one write. The flip side: the code before a
+//! handler's first `.await` holds up the other calls on its connection, so
+//! CPU-heavy work belongs in `tokio::task::spawn_blocking` or behind an
+//! await.
 //!
 //! ```no_run
 //! # async fn f() -> seastar_rpc::rpc::Result<()> {

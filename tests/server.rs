@@ -24,6 +24,7 @@ const DEADLINE: Verb = 30;
 const DOUBLE: Verb = 18;
 const MISSING: Verb = 99;
 const COOKIE: Verb = 31;
+const PANIC: Verb = 32;
 
 fn builder() -> ServerBuilder {
     Server::builder()
@@ -40,6 +41,9 @@ fn builder() -> ServerBuilder {
         })
         .handler(DEADLINE, |req| async move {
             Ok(to_payload(&req.deadline.is_some()))
+        })
+        .handler(PANIC, |_req| async {
+            panic!("handler panicked on purpose")
         })
         .handler(COOKIE, |req| async move {
             let cookie = req.features().isolation.clone().unwrap_or_default();
@@ -199,6 +203,22 @@ async fn slow_call_does_not_block_others() {
     assert_eq!(slow.unwrap(), 2000);
     assert_eq!(fast, 0);
     assert!(fast_done - started < Duration::from_millis(1000));
+}
+
+/// The first poll of a handler runs on the connection task; a panic there
+/// must end only that call, as it would on a task of its own.
+#[tokio::test]
+async fn panicking_handler_keeps_connection() {
+    let (_server, client) = start(builder()).await;
+
+    let opts = CallOptions::default().timeout(Duration::from_millis(200));
+    let panicked = client.call_with::<_, ()>(PANIC, (), opts);
+    let sum = client.call::<_, i32>(ADD, (1, 2));
+    let (panicked, sum) = tokio::join!(panicked, sum);
+
+    assert!(matches!(panicked, Err(Error::Timeout)), "{panicked:?}");
+    assert_eq!(sum.unwrap(), 3);
+    assert_eq!(client.call::<_, i32>(ADD, (3, 4)).await.unwrap(), 7);
 }
 
 #[tokio::test]
