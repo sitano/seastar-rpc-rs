@@ -16,7 +16,7 @@ bytes = "1"
 futures-util = { version = "0.3", features = ["sink"] }
 lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-decode"] }
 thiserror = "2"
-tokio = { version = "1.38", features = ["net", "rt", "sync", "time", "macros", "io-util"] }
+tokio = { version = "1.39", features = ["net", "rt", "sync", "time", "macros", "io-util"] }
 tokio-util = { version = "0.7", features = ["codec"] }
 
 [dev-dependencies]

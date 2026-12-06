@@ -73,11 +73,11 @@ trip take 300 µs or more. Time per iteration, loopback, 4-byte payloads.
 
 | Workload | Rust → Rust | Rust → C++ | C++ → Rust | C++ → C++ |
 |----------|-------------|------------|------------|-----------|
-| `add/latency` | 5.5 µs | 5.3 µs | 4.7 µs | 4.7 µs |
-| `add/pipelined/16` | 33.6 µs | 14.3 µs | 32.2 µs | 10.3 µs |
-| `add/pipelined/128` | 247 µs | 75.8 µs | 228 µs | 47.3 µs |
-| `add/batch/16` | 32.9 µs | 11.2 µs | n/a | n/a |
-| `add/batch/128` | 235 µs | 50.7 µs | n/a | n/a |
+| `add/latency` | 4.9 µs | 5.3 µs | 4.5 µs | 4.7 µs |
+| `add/pipelined/16` | 17.0 µs | 14.7 µs | 12.4 µs | 10.0 µs |
+| `add/pipelined/128` | 99.0 µs | 77.3 µs | 65.9 µs | 46.9 µs |
+| `add/batch/16` | 13.8 µs | 11.2 µs | n/a | n/a |
+| `add/batch/128` | 70.0 µs | 50.2 µs | n/a | n/a |
 | `stream/open_close` | 38.1 µs | 68 µs | 34.3 µs | 50.5 µs |
 | `stream/seq_items/1` | 3.8 µs | 8.0 µs | 4.3 µs | 8.3 µs |
 | `stream/seq_items/16` | 20.5 µs | 34.7 µs | 36.5 µs | 42.8 µs |
@@ -87,9 +87,9 @@ trip take 300 µs or more. Time per iteration, loopback, 4-byte payloads.
 
 Column headings are client → server. The C++ client has no batch API.
 
-With one request in flight the two servers are even. With many calls in
-flight the Rust server is 2.5–5 times slower whichever client sends them; see
-`docs/PERF_server_P2_pipelined_throughput.md`. Streams go the other way: the
+With one call in flight the Rust server is a little faster. With many in
+flight it is 1.2–1.4 times slower whichever client sends them; see
+`docs/PERF_server_P5_pipelined_throughput.md`. Streams go the other way: the
 Rust server answers single items about twice as fast, and batched items
 2.5–5 times as fast.
 
@@ -100,3 +100,13 @@ writes. Before, `batch_items/1024` took 1.08 ms on the Rust server, no faster
 than `seq_items/1024`: the handler made one `write()` per item, however the
 client sent them. `seq_items` barely moved, since there the client flushes
 every item.
+
+Call rows were re-measured after the server stopped writing one reply per
+syscall. Before, it was 2.5–5 times slower than the C++ server with many calls
+in flight (`batch/128` took 235 µs, `pipelined/128` from the C++ client
+228 µs). Each handler ran on its own task, and its reply woke the connection
+task, which tokio runs next, ahead of the other handlers already queued. So
+the writer found one reply each time and flushed it. Now a handler is polled
+once on the connection task and gets a task only if it has to wait, and the
+writer steps aside while spawned handlers are still running and their
+replies keep arriving.
