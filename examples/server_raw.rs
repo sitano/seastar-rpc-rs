@@ -17,6 +17,11 @@ use seastar_rpc::rpc::raw::{RequestFrame, ResponseFrame};
 use seastar_rpc::rpc::server::RawServerConnection;
 use seastar_rpc::rpc::{Client, Error, RemoteException, Server, Verb, from_payload, to_payload};
 
+// jemalloc for steadier numbers under many threads than the system allocator.
+#[cfg(not(any(dhat_heap, target_env = "msvc")))]
+#[global_allocator]
+static JEMALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 /// `int (int, int)`: returns `a + b`.
 const ADD: Verb = 1;
 

@@ -12,6 +12,11 @@ use seastar_rpc::rpc::{CallOptions, Client, Error, NO_WAIT, Verb, with_timeout};
 
 mod common;
 
+// jemalloc for steadier numbers under many threads than the system allocator.
+#[cfg(not(any(dhat_heap, target_env = "msvc")))]
+#[global_allocator]
+static JEMALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 /// `int (int, int)`: returns `a + b`.
 const ADD: Verb = 2;
 /// `double (double)`: returns `sin(x)`.
