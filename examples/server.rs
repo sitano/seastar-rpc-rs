@@ -16,8 +16,8 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use seastar_rpc::rpc::{
-    Compression, RemoteException, Server, StreamConnection, StreamId, TcpStreamConnection,
-    to_payload,
+    Compression, RemoteException, Server, ServerBuilder, StreamConnection, StreamId,
+    TcpStreamConnection, to_payload,
 };
 
 #[tokio::main]
@@ -25,9 +25,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let addr = std::env::args()
         .nth(1)
         .unwrap_or_else(|| "127.0.0.1:10000".into());
+    let server = reference_server().bind(&addr).await?;
+
+    println!("Rust RPC server listening on {} ...", server.local_addr());
+
+    tokio::signal::ctrl_c().await?;
+    server.shutdown().await;
+
+    Ok(())
+}
+
+/// The C++ reference server's verb table. `tests/interop_server.rs` includes
+/// this file to run the C++ client against it.
+pub fn reference_server() -> ServerBuilder {
     let counter = Arc::new(AtomicU64::new(0));
 
-    let server = Server::builder()
+    Server::builder()
         .accept_compression([Compression::Lz4, Compression::Lz4Fragmented])
         // Verb 14 relies on the reference server's 10 MB limit.
         .max_memory(10_000_000)
@@ -114,15 +127,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             tokio::spawn(count_stream(n, req.take_stream(id).await?));
             Ok(to_payload(&id))
         })
-        .bind(&addr)
-        .await?;
-
-    println!("Rust RPC server listening on {} ...", server.local_addr());
-
-    tokio::signal::ctrl_c().await?;
-    server.shutdown().await;
-
-    Ok(())
 }
 
 fn ok<T>(v: T) -> Result<T, Infallible> {

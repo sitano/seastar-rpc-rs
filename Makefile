@@ -13,7 +13,7 @@ SEASTAR_MODES := release debug dev sanitize fuzz
 SEASTAR_BUILD := $(SEASTAR_DIR)/build/$(SEASTAR_MODE)
 
 .DEFAULT_GOAL := help
-.PHONY: help all build release test test-interop bench fmt fmt-check lint check doc \
+.PHONY: help all build release test test-interop test-interop-server bench fmt fmt-check lint check doc \
 	example examples server-examples dhat rust-server seastar seastar-server clean clean-seastar ci \
 	$(addprefix seastar-,$(SEASTAR_MODES))
 
@@ -34,6 +34,9 @@ test: ## Run unit and fake-server tests
 
 test-interop: ## Run interop tests against the C++ server at SEASTAR_RPC_ADDR
 	SEASTAR_RPC_ADDR=$(SEASTAR_RPC_ADDR) $(CARGO) test --test interop -- --ignored
+
+test-interop-server: ## Run the C++ client against the Rust server (needs make seastar)
+	SEASTAR_RPC_CLIENT=$(SEASTAR_BUILD)/rpc_client $(CARGO) test --test interop_server -- --ignored
 
 bench: ## Run call and stream benchmarks against the C++ server at SEASTAR_RPC_ADDR
 	SEASTAR_RPC_ADDR=$(SEASTAR_RPC_ADDR) $(CARGO) bench --bench call --bench stream
