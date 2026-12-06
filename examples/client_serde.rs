@@ -9,8 +9,8 @@
 //! Needs the C++ reference server from `examples/seastar` (`make seastar-server`).
 //!
 //! ```text
-//! cargo run --example serde -- [--server host:port] [--compress lz4|lz4_fragmented] [--timeout ms] [X Y]
-//! cargo run --example serde -- 3 4        # Sum { x: 3, y: 4 } -> 7
+//! cargo run --example client_serde -- [--server host:port] [--compress lz4|lz4_fragmented] [--timeout ms] [X Y]
+//! cargo run --example client_serde -- 3 4        # Sum { x: 3, y: 4 } -> 7
 //! ```
 
 use std::time::Duration;
