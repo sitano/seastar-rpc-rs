@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
+use futures_util::FutureExt;
 use seastar_rpc::rpc::{
     Compression, RemoteException, Server, ServerBuilder, StreamConnection, StreamId,
     TcpStreamConnection, to_payload,
@@ -148,8 +149,21 @@ async fn double_stream(verb: u64, stream: TcpStreamConnection, verbose: bool) {
     let mut n = 0;
 
     let result = async {
-        while let Some(x) = source.recv_item::<i32>().await? {
-            sink.send_item(&(x * 2)).await?;
+        loop {
+            // Flush only once no more input is already here, so a burst of
+            // items goes out in one write, like Seastar's send loop does.
+            // Dropping a pending `recv_item` loses nothing: the source
+            // buffers partial frames.
+            let x = match source.recv_item::<i32>().now_or_never() {
+                Some(x) => x?,
+                None => {
+                    sink.flush().await?;
+                    source.recv_item::<i32>().await?
+                }
+            };
+            let Some(x) = x else { break };
+
+            sink.feed_item(&(x * 2)).await?;
             n += 1;
         }
         sink.close().await
