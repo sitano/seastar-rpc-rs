@@ -216,12 +216,12 @@ Streams arrive as their own connections; a handler claims one with
 
 | Example | Shows |
 |---|---|
-| [`calls.rs`](examples/calls.rs) | `call` and `call_with`: scalars, strings, tuples, trailing `Option`, timeouts, no-wait, remote exceptions, unknown verbs, decode errors |
-| [`concurrent.rs`](examples/concurrent.rs) | Sequential loop vs `try_join_all`, overlapping slow calls with `try_join!`, spawned tasks sharing a cloned `Client`, cancellation with `select!` |
-| [`batches.rs`](examples/batches.rs) | A reused `Batch` with mixed verbs, per-item errors, `call_many` in a loop, `call_many_with` with a deadline and no-wait, batches from several tasks |
-| [`raw.rs`](examples/raw.rs) | A raw connection with no client: pipelines `count` `add` calls with caller-chosen `msg_id`s through `send_all` and checks every reply while sending |
-| [`streaming.rs`](examples/streaming.rs) | A stream handed to a verb that returns a sink on it: writes ints and reads them back doubled, both directions at once |
-| [`serde.rs`](examples/serde.rs) | `Encode` / `Decode` for any serde type through a bincode wrapper, in single calls and `call_many` |
+| [`client_calls.rs`](examples/client_calls.rs) | `call` and `call_with`: scalars, strings, tuples, trailing `Option`, timeouts, no-wait, remote exceptions, unknown verbs, decode errors |
+| [`client_concurrent.rs`](examples/client_concurrent.rs) | Sequential loop vs `try_join_all`, overlapping slow calls with `try_join!`, spawned tasks sharing a cloned `Client`, cancellation with `select!` |
+| [`client_batches.rs`](examples/client_batches.rs) | A reused `Batch` with mixed verbs, per-item errors, `call_many` in a loop, `call_many_with` with a deadline and no-wait, batches from several tasks |
+| [`client_raw.rs`](examples/client_raw.rs) | A raw connection with no client: pipelines `count` `add` calls with caller-chosen `msg_id`s through `send_all` and checks every reply while sending |
+| [`client_streaming.rs`](examples/client_streaming.rs) | A stream handed to a verb that returns a sink on it: writes ints and reads them back doubled, both directions at once |
+| [`client_serde.rs`](examples/client_serde.rs) | `Encode` / `Decode` for any serde type through a bincode wrapper, in single calls and `call_many` |
 | [`client.rs`](examples/client.rs) | Command-line client for one verb (`make example ARGS="2 3 4"`) |
 | [`server.rs`](examples/server.rs) | The C++ reference server's verb table in Rust (`make rust-server`), so the C++ client, these examples and the interop tests can run against it |
 
@@ -236,7 +236,7 @@ server-examples` runs them):
 | [`server_raw.rs`](examples/server_raw.rs) | `ServerBuilder::handshake_raw` over an in-memory pipe: reads request frames and writes replies and exception frames by hand |
 
 ```sh
-cargo run --release --example batches -- 127.0.0.1:10000
+cargo run --release --example client_batches -- 127.0.0.1:10000
 ```
 
 ### Custom types
