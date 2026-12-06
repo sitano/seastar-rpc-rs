@@ -18,7 +18,7 @@ Needs the C++ reference server (`make seastar-server`, listens on `127.0.0.1:100
 
 - `make test-interop` — `tests/interop.rs`, all `#[ignore]`d and run with `--ignored`, `SEASTAR_RPC_ADDR` picks the server
 - `make test-interop-server` — `tests/interop_server.rs`, the C++ `rpc_client` (`SEASTAR_RPC_CLIENT`, needs `make seastar`, not the running server) against the Rust server with the C++ verb table, which it includes from `examples/server.rs`
-- `make bench` — criterion `benches/call.rs` and `benches/stream.rs`, skip if the server is unreachable
+- `make bench` — criterion benches, each workload against the in-process Rust server and the C++ server (skipped if unreachable): `benches/call.rs` and `benches/stream.rs` with the Rust client, `benches/cpp_client.rs` with the C++ client (`examples/seastar/rpc_bench.cc`, `make seastar-release`, `SEASTAR_RPC_BENCH` picks it). Ids read `<workload>/<client>-client/<server>-server`; `benches/common/` starts the servers
 - `make examples`, `make example ARGS="2 3 4"`
 - `make rust-server` — the Rust server with the C++ verb table (`examples/server.rs`) on `SEASTAR_RPC_ADDR`; `make test-interop`, `make examples` and the C++ `rpc_client` work against it too
 - `make dhat` — heap profile of the client example (`--cfg dhat_heap`)

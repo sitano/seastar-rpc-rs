@@ -38,6 +38,10 @@ harness = false
 name = "stream"
 harness = false
 
+[[bench]]
+name = "cpp_client"
+harness = false
+
 [lints.rust]
 # Heap profiling for examples: RUSTFLAGS="--cfg dhat_heap" cargo run --example client
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(dhat_heap)"] }
