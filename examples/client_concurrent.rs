@@ -4,7 +4,7 @@
 //! Needs the C++ reference server from `examples/seastar` (`make seastar-server`).
 //!
 //! ```text
-//! cargo run --release --example concurrent [-- [--compress lz4|lz4_fragmented] host:port]
+//! cargo run --release --example client_concurrent [-- [--compress lz4|lz4_fragmented] host:port]
 //! ```
 
 use std::time::{Duration, Instant};
@@ -13,6 +13,11 @@ use futures_util::future::try_join_all;
 use seastar_rpc::rpc::{Client, Verb};
 
 mod common;
+
+// jemalloc for steadier numbers under many threads than the system allocator.
+#[cfg(not(any(dhat_heap, target_env = "msvc")))]
+#[global_allocator]
+static JEMALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 /// `int (int, int)`: returns `a + b` without printing on the server.
 const ADD: Verb = 16;

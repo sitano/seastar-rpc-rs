@@ -1,7 +1,6 @@
-//! Call benchmarks against the C++ reference server in `examples/seastar`.
-//!
-//! Opt-in: build and start the server (see `examples/seastar/HACKING.md`),
-//! then run
+//! Call benchmarks of the Rust client against the Rust server (in-process)
+//! and the C++ reference server in `examples/seastar` (when reachable, see
+//! `common`).
 //!
 //! ```text
 //! SEASTAR_RPC_ADDR=127.0.0.1:10000 cargo bench --bench call
@@ -11,9 +10,11 @@
 //! nothing): fixed-size arguments and reply, so no per-call allocation on
 //! either side beyond the frames themselves, and no stdout on the server.
 
+mod common;
+
 use std::time::Duration;
 
-use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
+use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use futures_util::future::join_all;
 use seastar_rpc::rpc::Client;
 use tokio::runtime::Runtime;
@@ -27,21 +28,14 @@ fn runtime() -> Runtime {
         .unwrap()
 }
 
-fn connect(rt: &Runtime) -> Option<Client> {
-    let addr = std::env::var("SEASTAR_RPC_ADDR").unwrap_or_else(|_| "127.0.0.1:10000".into());
-    let res = rt.block_on(
+fn connect(rt: &Runtime, addr: &str) -> Client {
+    rt.block_on(
         Client::builder()
             .connect_timeout(Duration::from_secs(3))
             .default_timeout(Duration::from_secs(5))
-            .connect(&addr),
-    );
-    match res {
-        Ok(c) => Some(c),
-        Err(e) => {
-            eprintln!("skipping: can't connect to C++ rpc_server at {addr}: {e}");
-            None
-        }
-    }
+            .connect(addr),
+    )
+    .unwrap()
 }
 
 async fn add(c: &Client, a: i32, b: i32) {
@@ -61,29 +55,42 @@ async fn add_many(c: &Client, depth: i32) {
 
 fn bench_add(cr: &mut Criterion) {
     let rt = runtime();
-    let Some(client) = connect(&rt) else {
-        return;
-    };
-
-    let mut g = cr.benchmark_group("add");
+    let targets = common::targets();
+    let clients: Vec<_> = targets
+        .iter()
+        .map(|t| (t.id("rust"), connect(&rt, &t.addr)))
+        .collect();
 
     // One call in flight: round-trip latency.
+    let mut g = cr.benchmark_group("add/latency");
     g.throughput(Throughput::Elements(1));
-    g.bench_function("latency", |b| b.to_async(&rt).iter(|| add(&client, 3, 4)));
-
-    // `depth` concurrent calls multiplexed over one connection.
-    for depth in [1usize, 16, 128] {
-        g.throughput(Throughput::Elements(depth as u64));
-        g.bench_with_input(BenchmarkId::new("pipelined", depth), &depth, |b, &depth| {
-            b.to_async(&rt)
-                .iter(|| join_all((0..depth as i32).map(|i| add(&client, i, 1))))
-        });
-        g.bench_with_input(BenchmarkId::new("batch", depth), &depth, |b, &depth| {
-            b.to_async(&rt).iter(|| add_many(&client, depth as i32))
-        });
+    for (id, client) in &clients {
+        g.bench_function(id, |b| b.to_async(&rt).iter(|| add(client, 3, 4)));
     }
-
     g.finish();
+
+    // `depth` concurrent calls multiplexed over one connection, as separate
+    // calls and as one batch.
+    for depth in [1usize, 16, 128] {
+        let mut g = cr.benchmark_group(format!("add/pipelined/{depth}"));
+        g.throughput(Throughput::Elements(depth as u64));
+        for (id, client) in &clients {
+            g.bench_function(id, |b| {
+                b.to_async(&rt)
+                    .iter(|| join_all((0..depth as i32).map(|i| add(client, i, 1))))
+            });
+        }
+        g.finish();
+
+        let mut g = cr.benchmark_group(format!("add/batch/{depth}"));
+        g.throughput(Throughput::Elements(depth as u64));
+        for (id, client) in &clients {
+            g.bench_function(id, |b| {
+                b.to_async(&rt).iter(|| add_many(client, depth as i32))
+            });
+        }
+        g.finish();
+    }
 }
 
 criterion_group!(benches, bench_add);

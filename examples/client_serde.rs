@@ -9,8 +9,8 @@
 //! Needs the C++ reference server from `examples/seastar` (`make seastar-server`).
 //!
 //! ```text
-//! cargo run --example serde -- [--server host:port] [--compress lz4|lz4_fragmented] [--timeout ms] [X Y]
-//! cargo run --example serde -- 3 4        # Sum { x: 3, y: 4 } -> 7
+//! cargo run --example client_serde -- [--server host:port] [--compress lz4|lz4_fragmented] [--timeout ms] [X Y]
+//! cargo run --example client_serde -- 3 4        # Sum { x: 3, y: 4 } -> 7
 //! ```
 
 use std::time::Duration;
@@ -22,6 +22,11 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 mod common;
+
+// jemalloc for steadier numbers under many threads than the system allocator.
+#[cfg(not(any(dhat_heap, target_env = "msvc")))]
+#[global_allocator]
+static JEMALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 const USAGE: &str = "usage: serde [--server host:port] [--compress lz4|lz4_fragmented[,...]] [--timeout ms] [X Y]\n";
 

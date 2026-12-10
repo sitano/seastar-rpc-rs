@@ -5,7 +5,7 @@
 //! Needs the C++ reference server from `examples/seastar` (`make seastar-server`).
 //!
 //! ```text
-//! cargo run --release --example streaming [-- [--compress lz4|lz4_fragmented] host:port [count]]
+//! cargo run --release --example client_streaming [-- [--compress lz4|lz4_fragmented] host:port [count]]
 //! ```
 
 use std::time::{Duration, Instant};
@@ -13,6 +13,11 @@ use std::time::{Duration, Instant};
 use seastar_rpc::rpc::{Client, Error, StreamConnection, StreamId, Verb};
 
 mod common;
+
+// jemalloc for steadier numbers under many threads than the system allocator.
+#[cfg(not(any(dhat_heap, target_env = "msvc")))]
+#[global_allocator]
+static JEMALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 /// `rpc::sink<int> (rpc::source<int>)`: writes back every int doubled.
 const DOUBLE: Verb = 18;

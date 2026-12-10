@@ -19,7 +19,7 @@ pub enum DecodeError {
     Invalid(String),
 }
 
-/// Errors returned by the client.
+/// Errors returned by the client and the server.
 #[derive(thiserror::Error, Debug)]
 #[non_exhaustive]
 pub enum Error {

@@ -15,7 +15,7 @@ returns drops the sink, while the reader is still in
 `StreamSource::wait_closed`. The FIN follows the EOS on the wire, and
 whether Seastar's handler reads the EOS first is a race.
 
-`examples/streaming.rs` and the tests avoid it only because they keep the
+`examples/client_streaming.rs` and the tests avoid it only because they keep the
 sink borrowed or alive until the end.
 
 ## Options

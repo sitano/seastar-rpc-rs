@@ -75,7 +75,9 @@ cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++
 cmake --build build
 ```
 
-This produces `build/rpc_server` and `build/rpc_client`.
+This produces `build/rpc_server`, `build/rpc_client` and `build/rpc_bench`.
+`rpc_bench` is the C++ client of `benches/cpp_client.rs`: it runs the bench
+workloads on command from stdin, see the top of `rpc_bench.cc`.
 
 From the repository root, `make seastar SEASTAR_MODE=release` (or
 `make seastar-release`, likewise for the other modes) builds into
@@ -118,7 +120,7 @@ The client also takes `--timeout <ms>` (default 5000).
 | 14 | `void (sstring)` | rejected once the request exceeds the server's 10 MB `max_memory` |
 | 15 | `sstring (sstring)` | echoes the string back |
 | 16 | `int (int, int)` | returns `a + b` without printing (for benchmarks) |
-| 17 | `int (sum)` | returns `x + y` of a `struct sum { int x, y; }` (see `examples/serde.rs`) |
+| 17 | `int (sum)` | returns `x + y` of a `struct sum { int x, y; }` (see `examples/client_serde.rs`) |
 | 18 | `rpc::sink<int> (rpc::source<int>)` | returns a sink on the same stream, writes back every int doubled, closes it after the client's EOS |
 | 19 | `rpc::sink<int> (rpc::source<int>)` | same as 18 without printing on success (for benchmarks) |
 | 20 | `void (rpc::source<int>)` | client → server only: sums the ints until EOS and prints the sum or the error; makes no sink, so it closes the stream after the client's EOS |

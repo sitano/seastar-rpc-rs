@@ -13,8 +13,8 @@ SEASTAR_MODES := release debug dev sanitize fuzz
 SEASTAR_BUILD := $(SEASTAR_DIR)/build/$(SEASTAR_MODE)
 
 .DEFAULT_GOAL := help
-.PHONY: help all build release test test-interop bench fmt fmt-check lint check doc \
-	example examples dhat seastar seastar-server clean clean-seastar ci \
+.PHONY: help all build release test test-interop test-interop-server bench fmt fmt-check lint check doc \
+	example examples server-examples dhat rust-server seastar seastar-server clean clean-seastar ci \
 	$(addprefix seastar-,$(SEASTAR_MODES))
 
 help: ## Show this help
@@ -35,8 +35,11 @@ test: ## Run unit and fake-server tests
 test-interop: ## Run interop tests against the C++ server at SEASTAR_RPC_ADDR
 	SEASTAR_RPC_ADDR=$(SEASTAR_RPC_ADDR) $(CARGO) test --test interop -- --ignored
 
-bench: ## Run call and stream benchmarks against the C++ server at SEASTAR_RPC_ADDR
-	SEASTAR_RPC_ADDR=$(SEASTAR_RPC_ADDR) $(CARGO) bench --bench call --bench stream
+test-interop-server: ## Run the C++ client against the Rust server (needs make seastar)
+	SEASTAR_RPC_CLIENT=$(SEASTAR_BUILD)/rpc_client $(CARGO) test --test interop_server -- --ignored
+
+bench: ## Run Rust and C++ client benchmarks against the Rust server and the C++ server at SEASTAR_RPC_ADDR
+	SEASTAR_RPC_ADDR=$(SEASTAR_RPC_ADDR) $(CARGO) bench --bench call --bench stream --bench cpp_client
 
 fmt: ## Format the code
 	$(CARGO) fmt --all
@@ -57,8 +60,14 @@ example: ## Run the client example, e.g. make example ARGS="2 3 4"
 	$(CARGO) run --example client -- --server $(SEASTAR_RPC_ADDR) $(ARGS)
 
 examples: ## Run the calls, concurrent, batches, raw, streaming and serde examples against the C++ server
-	for e in calls concurrent batches raw streaming; do $(CARGO) run --release --example $$e -- $(SEASTAR_RPC_ADDR) || exit 1; done
-	$(CARGO) run --release --example serde -- --server $(SEASTAR_RPC_ADDR)
+	for e in client_calls client_concurrent client_batches client_raw client_streaming; do $(CARGO) run --release --example $$e -- $(SEASTAR_RPC_ADDR) || exit 1; done
+	$(CARGO) run --release --example client_serde -- --server $(SEASTAR_RPC_ADDR)
+
+server-examples: ## Run the server examples, each with its own server and client in one process
+	for e in server_calls server_streaming server_raw server_negotiation; do $(CARGO) run --release --example $$e || exit 1; done
+
+rust-server: ## Run the Rust server with the C++ verb table on SEASTAR_RPC_ADDR
+	$(CARGO) run --release --example server -- $(SEASTAR_RPC_ADDR)
 
 dhat: ## Run the client example with heap profiling (writes dhat-heap.json)
 	RUSTFLAGS="$$RUSTFLAGS --cfg dhat_heap" $(CARGO) run --example client -- --server $(SEASTAR_RPC_ADDR) $(ARGS)

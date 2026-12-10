@@ -6,8 +6,8 @@
 
 Seastar RPC async Rust server/client.
 
-Status: early. The client side works against the C++ Seastar reference
-server; the server side is not implemented yet.
+Status: early. The client works against the C++ Seastar reference server,
+and the server serves the C++ Seastar reference client.
 See [Features](#features).
 
 - [Features](#features)
@@ -35,13 +35,15 @@ See [Features](#features).
 | Serialization | `Encode` / `Decode` for integers, floats, `bool`, strings, byte buffers, tuples, trailing `Option`; implement them for your own types |
 | Streaming | `open_stream`: `rpc::sink` / `rpc::source` streams on their own connection (`STREAM_PARENT`), passed to verbs as a `StreamId`, both directions, EOS close, compressed like calls |
 | Raw layer | `Sink` of request frames with caller-chosen `msg_id`s and a `Stream` of every response, no pending-call table |
+| Server | `Server::builder()`: typed or raw handlers per verb, no-wait verbs, `UNKNOWN_VERB` and `USER` exceptions, each call on its own task, accepts `TIMEOUT`, `HANDLER_DURATION`, `ISOLATION` (echoed, handlers see it in `req.features()`) and `COMPRESS`, sends `CONNECTION_ID` and hands stream connections to handlers, `max_memory` admission, negotiation timeout, graceful shutdown |
+| Raw server layer | `ServerBuilder::handshake_raw(read, write)` over any transport: a `Stream` of request frames and a `Sink` of replies, no handler table, no streams |
 | Limits | Connect timeout, max frame size, bounded request queue |
 
 ### Not supported yet
 
 | Area | Status |
 |---|---|
-| Server | Codecs decode both directions, but there is no server/dispatcher yet |
+| Server transports | `Server` serves TCP only (`bind` / `serve`); other transports get the raw layer, without handlers or streams; no sharding across listeners |
 | Custom compressors | Only the built-in `LZ4` / `LZ4_FRAGMENTED`; no pluggable compressor and no out-of-band empty frames sent (received ones are skipped) |
 | Stream abort on close | Closing a `Client` doesn't abort its open streams; the server aborts them, which ends their sources with `Closed` |
 | Connection management | Reconnect, connection pools, load balancing |
@@ -183,6 +185,30 @@ has not read yet. A verb that only writes to us and never reads its
 `rpc::source` keeps the stream until we drop it, so skip `finish` there
 (see the `rpc::stream` docs).
 
+### Server
+
+```rust
+use std::convert::Infallible;
+use seastar_rpc::rpc::{RemoteException, Server, Verb};
+
+const ADD: Verb = 2;
+const THROW: Verb = 4;
+
+let server = Server::builder()
+    .verb(ADD, |(a, b): (i32, i32)| async move { Ok::<_, Infallible>(a + b) })
+    .handler(THROW, |_req| async { Err(RemoteException::User("exception!".into())) })
+    .bind("127.0.0.1:10000")
+    .await?;
+
+tokio::signal::ctrl_c().await?;
+server.shutdown().await; // stops reading, lets running calls reply
+```
+
+`handler` gets the whole `Request` (payload, deadline, peer, connection
+id) and returns the reply payload; `no_wait_handler` never replies.
+Streams arrive as their own connections; a handler claims one with
+`req.take_stream(id)` (see the `rpc::server` docs).
+
 ### Runnable examples
 
 [`examples/`](examples/) has programs that run against the C++ server
@@ -190,16 +216,27 @@ has not read yet. A verb that only writes to us and never reads its
 
 | Example | Shows |
 |---|---|
-| [`calls.rs`](examples/calls.rs) | `call` and `call_with`: scalars, strings, tuples, trailing `Option`, timeouts, no-wait, remote exceptions, unknown verbs, decode errors |
-| [`concurrent.rs`](examples/concurrent.rs) | Sequential loop vs `try_join_all`, overlapping slow calls with `try_join!`, spawned tasks sharing a cloned `Client`, cancellation with `select!` |
-| [`batches.rs`](examples/batches.rs) | A reused `Batch` with mixed verbs, per-item errors, `call_many` in a loop, `call_many_with` with a deadline and no-wait, batches from several tasks |
-| [`raw.rs`](examples/raw.rs) | A raw connection with no client: pipelines `count` `add` calls with caller-chosen `msg_id`s through `send_all` and checks every reply while sending |
-| [`streaming.rs`](examples/streaming.rs) | A stream handed to a verb that returns a sink on it: writes ints and reads them back doubled, both directions at once |
-| [`serde.rs`](examples/serde.rs) | `Encode` / `Decode` for any serde type through a bincode wrapper, in single calls and `call_many` |
+| [`client_calls.rs`](examples/client_calls.rs) | `call` and `call_with`: scalars, strings, tuples, trailing `Option`, timeouts, no-wait, remote exceptions, unknown verbs, decode errors |
+| [`client_concurrent.rs`](examples/client_concurrent.rs) | Sequential loop vs `try_join_all`, overlapping slow calls with `try_join!`, spawned tasks sharing a cloned `Client`, cancellation with `select!` |
+| [`client_batches.rs`](examples/client_batches.rs) | A reused `Batch` with mixed verbs, per-item errors, `call_many` in a loop, `call_many_with` with a deadline and no-wait, batches from several tasks |
+| [`client_raw.rs`](examples/client_raw.rs) | A raw connection with no client: pipelines `count` `add` calls with caller-chosen `msg_id`s through `send_all` and checks every reply while sending |
+| [`client_streaming.rs`](examples/client_streaming.rs) | A stream handed to a verb that returns a sink on it: writes ints and reads them back doubled, both directions at once |
+| [`client_serde.rs`](examples/client_serde.rs) | `Encode` / `Decode` for any serde type through a bincode wrapper, in single calls and `call_many` |
 | [`client.rs`](examples/client.rs) | Command-line client for one verb (`make example ARGS="2 3 4"`) |
+| [`server.rs`](examples/server.rs) | The C++ reference server's verb table in Rust (`make rust-server`), so the C++ client, these examples and the interop tests can run against it |
+
+Server examples start their own server on a free port and call it from a
+client in the same process, so they need no C++ server (`make
+server-examples` runs them):
+
+| Example | Shows |
+|---|---|
+| [`server_calls.rs`](examples/server_calls.rs) | `verb`, `handler` (peer, connection id, features, deadline), `no_wait_handler`, handler errors as remote exceptions, unknown verbs, compression, `shutdown` |
+| [`server_streaming.rs`](examples/server_streaming.rs) | A verb that claims a stream with `take_stream`, serves it on its own task and writes back every int doubled |
+| [`server_raw.rs`](examples/server_raw.rs) | `ServerBuilder::handshake_raw` over an in-memory pipe: reads request frames and writes replies and exception frames by hand |
 
 ```sh
-cargo run --release --example batches -- 127.0.0.1:10000
+cargo run --release --example client_batches -- 127.0.0.1:10000
 ```
 
 ### Custom types
@@ -225,13 +262,20 @@ Layers, each usable on its own:
   with one writer task (coalesces queued frames into one flush) and one
   reader task (matches replies to callers); `Batch` sends a group of
   requests as one queue message.
+- `Server` — one task per connection that negotiates, reads requests and
+  writes replies; each handler is polled once on that task and gets its
+  own task only if it has to wait, and replies are flushed in batches. Stream connections wait in a registry until a handler on
+  their parent connection claims them.
 
 ## Testing
 
 - `cargo test` runs unit tests, in-process fake-server tests and the batch
   allocation test (`tests/batch_allocs.rs`, dhat).
+- `tests/server.rs` runs the crate's client against its own server.
 - Interop tests against the C++ server are opt-in:
   `SEASTAR_RPC_ADDR=127.0.0.1:10000 cargo test --test interop -- --ignored`.
+  They pass against the Rust server too (`make rust-server`), and so does
+  the C++ client `examples/seastar/build/<mode>/rpc_client`.
 - `make ci` runs what CI runs.
 
 ## Benchmarks

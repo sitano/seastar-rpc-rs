@@ -9,7 +9,7 @@
 //! Needs the C++ reference server from `examples/seastar` (`make seastar-server`).
 //!
 //! ```text
-//! cargo run --release --example raw [-- [--compress lz4|lz4_fragmented] host:port [count]]
+//! cargo run --release --example client_raw [-- [--compress lz4|lz4_fragmented] host:port [count]]
 //! ```
 
 use std::time::{Duration, Instant};
@@ -19,6 +19,11 @@ use seastar_rpc::rpc::raw::{RawConnection, RequestFrame};
 use seastar_rpc::rpc::{Client, Error, Verb, from_payload, to_payload};
 
 mod common;
+
+// jemalloc for steadier numbers under many threads than the system allocator.
+#[cfg(not(any(dhat_heap, target_env = "msvc")))]
+#[global_allocator]
+static JEMALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 /// `int (int, int)`: returns `a + b`.
 const ADD: Verb = 2;

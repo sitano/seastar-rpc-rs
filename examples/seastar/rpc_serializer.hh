@@ -110,7 +110,7 @@ inline sstring read(serializer, Input& in, rpc::type<sstring>) {
     return ret;
 }
 
-// `sum` as examples/serde.rs sends it with bincode: two int32_t, back to back.
+// `sum` as examples/client_serde.rs sends it with bincode: two int32_t, back to back.
 struct sum {
     int32_t x;
     int32_t y;
