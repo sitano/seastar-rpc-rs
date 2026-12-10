@@ -25,6 +25,12 @@ const DOUBLE: Verb = 18;
 const MISSING: Verb = 99;
 const COOKIE: Verb = 31;
 const PANIC: Verb = 32;
+const PANIC_SYNC: Verb = 33;
+
+/// Panics before it returns a future, on the connection task.
+fn panic_sync(_: ()) -> std::future::Ready<Result<(), Infallible>> {
+    panic!("handler panicked on purpose before returning its future")
+}
 
 fn builder() -> ServerBuilder {
     Server::builder()
@@ -45,6 +51,7 @@ fn builder() -> ServerBuilder {
         .handler(PANIC, |_req| async {
             panic!("handler panicked on purpose")
         })
+        .verb(PANIC_SYNC, panic_sync)
         .handler(COOKIE, |req| async move {
             let cookie = req.features().isolation.clone().unwrap_or_default();
             Ok(to_payload(&cookie))
@@ -218,6 +225,18 @@ async fn panicking_handler_keeps_connection() {
 
     assert!(matches!(panicked, Err(Error::Timeout)), "{panicked:?}");
     assert_eq!(sum.unwrap(), 3);
+    assert_eq!(client.call::<_, i32>(ADD, (3, 4)).await.unwrap(), 7);
+}
+
+/// Building the handler's future runs user code too, on the connection task.
+#[tokio::test]
+async fn handler_panicking_before_its_future_keeps_connection() {
+    let (_server, client) = start(builder()).await;
+
+    let opts = CallOptions::default().timeout(Duration::from_millis(200));
+    let panicked = client.call_with::<_, ()>(PANIC_SYNC, (), opts).await;
+
+    assert!(matches!(panicked, Err(Error::Timeout)), "{panicked:?}");
     assert_eq!(client.call::<_, i32>(ADD, (3, 4)).await.unwrap(), 7);
 }
 

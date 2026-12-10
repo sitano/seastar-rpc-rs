@@ -1,31 +1,9 @@
 # Server review fixes before merging `ivan/server`
 
-TL;DR: a review of `src/rpc/server/` found that a handler panicking before
-it returns its future kills the connection task and leaves stale entries in
-the stream registry (item 2; item 1, a non-positive `msg_id`, is fixed).
-It also found that one stuck peer can hang `Server::shutdown` forever (item 3), plus a few hardening and polish items. Fix 2-5 before
-merging. 6-8 can become their own `docs/` files if they slip.
-
-## Must fix
-
-### 2. The handler's synchronous part runs outside `catch_unwind`
-
-`connection.rs:257` calls `handler(request)` before the guarded first poll.
-That call runs the user's closure body. For `verb()` it also runs
-`from_payload` and the user's `f(args)`. A panic there (`|x| { panic!(); async {} }`)
-unwinds through `serve_calls`. That drops every in-flight reply on the
-connection and skips `forget_parent` (`connection.rs:170`), so the parent id
-and its unclaimed streams stay in `Registry` until the server stops. The
-module docs say a panic "ends only this call", which is not true for this
-path. `panicking_handler_keeps_connection` only panics inside the `async`
-block, so it misses this.
-
-Fix:
-
-- Build the future inside the same `catch_unwind` as the first poll.
-- Run `forget_parent` from a `Drop` guard created in `handle`, not as a
-  statement after `select!`, so any panic still cleans up the registry.
-- Add a test with a handler that panics before returning its future.
+TL;DR: a review of `src/rpc/server/` found that one stuck peer can hang
+`Server::shutdown` forever (item 3), plus a few hardening and polish items
+(items 1 and 2 are fixed). Fix 3-5 before merging. 6-8 can become their own
+`docs/` files if they slip.
 
 ## Should fix
 
