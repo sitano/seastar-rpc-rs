@@ -122,9 +122,7 @@ async fn handle(shared: Arc<Shared>, socket: TcpStream, peer: SocketAddr) {
 
     // Registered before the reply goes out, so a stream the client opens
     // right after negotiating finds its parent.
-    if let Some(id) = id {
-        shared.registry.lock().unwrap().parents.insert(id);
-    }
+    let parent = id.map(|id| Parent::register(&shared, id));
 
     if write_negotiation(&mut write, &reply).await.is_ok() {
         let layout = FrameLayout::new(&reply, shared.config.max_frame_size);
@@ -138,16 +136,42 @@ async fn handle(shared: Arc<Shared>, socket: TcpStream, peer: SocketAddr) {
         let requests = RawRequests::new(read, layout, compression);
         let replies = RawReplies::new(write, layout, compression);
 
-        serve_calls(conn, requests, replies).await;
-    } else if let Some(id) = id {
-        forget_parent(&shared, id);
+        serve_calls(conn, parent, requests, replies).await;
+    }
+}
+
+/// A call connection's entry in the [`Registry`], removed on drop, so a
+/// panic on the connection task cannot leave it and its streams behind.
+struct Parent {
+    shared: Arc<Shared>,
+    id: u64,
+}
+
+impl Parent {
+    fn register(shared: &Arc<Shared>, id: u64) -> Self {
+        shared.registry.lock().unwrap().parents.insert(id);
+
+        Self {
+            shared: shared.clone(),
+            id,
+        }
+    }
+}
+
+impl Drop for Parent {
+    fn drop(&mut self) {
+        forget_parent(&self.shared, self.id);
     }
 }
 
 /// Read requests and write replies until the peer hangs up, the connection
 /// fails or the server shuts down, then wait for running handlers to reply.
-async fn serve_calls<R, W>(conn: Arc<ConnInfo>, requests: RawRequests<R>, replies: RawReplies<W>)
-where
+async fn serve_calls<R, W>(
+    conn: Arc<ConnInfo>,
+    parent: Option<Parent>,
+    requests: RawRequests<R>,
+    replies: RawReplies<W>,
+) where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
@@ -167,9 +191,7 @@ where
 
     // The parent is gone for streams from here on: unclaimed ones are
     // dropped, which aborts them on the client.
-    if let Some(id) = conn.id {
-        forget_parent(&conn.shared, id);
-    }
+    drop(parent);
 
     // Handlers still running hold senders; the writer ends after the last
     // one has replied.
@@ -261,15 +283,18 @@ async fn read_requests<R: AsyncRead + Unpin>(
 
         let msg_id = request.msg_id;
         let start = Instant::now();
-        let mut call = handler(request);
+
+        // A panic is caught so it ends only this call, as it would on the
+        // handler's own task: the call gets no reply. Building the future
+        // runs user code too (for `verb`, decoding and the closure body).
+        let Ok(mut call) = panic::catch_unwind(AssertUnwindSafe(|| handler(request))) else {
+            continue;
+        };
 
         // Poll the handler once here: most finish on the first poll, and
         // then they need no task and no wakeup, and their replies leave in
         // one flush with the others from the same read. Only a handler that
         // waits gets a task of its own.
-        //
-        // A panic is caught so it ends only this call, as it would on the
-        // handler's own task: the call gets no reply.
         let first = std::future::poll_fn(|cx| {
             Poll::Ready(panic::catch_unwind(AssertUnwindSafe(|| {
                 call.as_mut().poll(cx)
@@ -469,7 +494,12 @@ pub(super) async fn take_stream(
 
 /// Mark the call connection `id` closed and drop its unclaimed streams.
 fn forget_parent(shared: &Shared, id: u64) {
-    let mut registry = shared.registry.lock().unwrap();
+    // Runs from `Parent::drop`, maybe while unwinding: a poisoned lock must
+    // not turn that into a double panic (an abort).
+    let mut registry = shared
+        .registry
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
     registry.parents.remove(&id);
     registry.streams.retain(|_, s| s.parent != id);
