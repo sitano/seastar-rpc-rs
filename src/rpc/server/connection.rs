@@ -195,6 +195,13 @@ async fn read_requests<R: AsyncRead + Unpin>(
             return;
         };
 
+        // A reply negates `msg_id` to mark an exception, which only works
+        // for a positive id (and `-i64::MIN` overflows). Seastar clients
+        // count from 1; anything else breaks the protocol, so hang up.
+        if frame.msg_id <= 0 {
+            return;
+        }
+
         let received = Instant::now();
 
         let Some(handler) = shared.handler(frame.verb).cloned() else {

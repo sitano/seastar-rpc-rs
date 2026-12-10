@@ -221,6 +221,50 @@ async fn panicking_handler_keeps_connection() {
     assert_eq!(client.call::<_, i32>(ADD, (3, 4)).await.unwrap(), 7);
 }
 
+/// An exception reply negates `msg_id`, so a non-positive id is a protocol
+/// error: the server hangs up instead of replying (or overflowing).
+#[tokio::test]
+async fn non_positive_msg_id_closes_connection() {
+    use bytes::BytesMut;
+    use seastar_rpc::rpc::codec::frame::{FrameLayout, RequestCodec, RequestFrame};
+    use seastar_rpc::rpc::codec::negotiation::{Features, read_negotiation, write_negotiation};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_util::codec::Encoder;
+
+    let server = builder().bind("127.0.0.1:0").await.unwrap();
+
+    for msg_id in [i64::MIN, -1, 0] {
+        // By hand: the client's `RawSender` refuses to send such an id.
+        let mut io = tokio::net::TcpStream::connect(server.local_addr())
+            .await
+            .unwrap();
+        write_negotiation(&mut io, &Features::default())
+            .await
+            .unwrap();
+        let reply = read_negotiation(&mut io).await.unwrap();
+
+        // An unknown verb would get an exception reply carrying `-msg_id`.
+        let mut buf = BytesMut::new();
+        RequestCodec::new(FrameLayout::new(&reply, usize::MAX))
+            .encode(RequestFrame::new(msg_id, MISSING, Bytes::new()), &mut buf)
+            .unwrap();
+        io.write_all(&buf).await.unwrap();
+
+        let n = tokio::time::timeout(Duration::from_secs(5), io.read(&mut [0; 1]))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(n, 0, "msg_id {msg_id}: expected EOF");
+    }
+
+    // The server and other clients are unaffected.
+    let client = Client::builder()
+        .connect(server.local_addr())
+        .await
+        .unwrap();
+    assert_eq!(client.call::<_, i32>(ADD, (1, 2)).await.unwrap(), 3);
+}
+
 #[tokio::test]
 async fn many_pipelined_calls() {
     let (_server, client) = start(builder()).await;

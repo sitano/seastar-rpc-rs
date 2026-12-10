@@ -1,25 +1,12 @@
 # Server review fixes before merging `ivan/server`
 
-TL;DR: a review of `src/rpc/server/` found two ways a client can kill a
-connection task, which then leaves stale entries in the stream registry
-(items 1-2). It also found that one stuck peer can hang `Server::shutdown`
-forever (item 3), plus a few hardening and polish items. Fix 1-5 before
+TL;DR: a review of `src/rpc/server/` found that a handler panicking before
+it returns its future kills the connection task and leaves stale entries in
+the stream registry (item 2; item 1, a non-positive `msg_id`, is fixed).
+It also found that one stuck peer can hang `Server::shutdown` forever (item 3), plus a few hardening and polish items. Fix 2-5 before
 merging. 6-8 can become their own `docs/` files if they slip.
 
 ## Must fix
-
-### 1. A client-chosen `msg_id` overflows when negated
-
-`connection.rs:322` and `connection.rs:331` compute `-msg_id`. `RequestCodec`
-takes `msg_id` off the wire unchecked (`frame.rs:196`). A request with
-`msg_id = i64::MIN`, for example to an unknown verb, panics wherever overflow
-checks are on (debug and test builds) and wraps in release. The panic kills
-the connection task and triggers item 2.
-
-Fix: either reject `msg_id <= 0` in `read_requests` (stricter: a zero or
-negative id makes the "negative means exception" rule ambiguous for the
-client), or use `msg_id.wrapping_neg()` at both sites. Add a test that sends
-`i64::MIN`.
 
 ### 2. The handler's synchronous part runs outside `catch_unwind`
 
@@ -100,5 +87,5 @@ the public fields `Request::verb` and `Request::msg_id`.
   (`clippy::needless_pass_by_value`). Optional.
 
 Separately, consider adding a `[lints]` table to `Cargo.toml`. For example,
-`arithmetic_side_effects` would have caught item 1, and `missing_docs`
+`arithmetic_side_effects` would have caught the `msg_id` overflow, and `missing_docs`
 item 7.
