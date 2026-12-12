@@ -83,7 +83,9 @@
 //! lets running handlers finish and send their replies, then closes every
 //! connection. Dropping the [`Server`] starts the same shutdown without
 //! waiting for it. Streams already claimed by handlers are theirs and are
-//! not closed.
+//! not closed. With no [`ServerBuilder::shutdown_timeout`], shutdown waits
+//! as long as the slowest handler and the slowest peer take, possibly
+//! forever.
 //!
 //! # Raw connections
 //!
@@ -162,6 +164,14 @@ impl Server {
 
     /// Stop accepting connections and reading requests, wait for running
     /// handlers to reply, and close every connection.
+    ///
+    /// Without a [`ServerBuilder::shutdown_timeout`] this may never return.
+    /// Each connection waits until every reply it owes is written, so two
+    /// things can block it for good: a handler that never finishes (a long
+    /// poll, a deadlock), and a peer that stops reading, which fills the
+    /// socket buffer and leaves the reply writer stuck in a write. One such
+    /// connection holds up the whole shutdown. With a timeout set, those
+    /// handlers are dropped and those connections closed once it runs out.
     pub async fn shutdown(mut self) {
         self.shutdown.cancel();
 

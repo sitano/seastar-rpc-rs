@@ -62,11 +62,14 @@
 
 use std::pin::Pin;
 use std::task::{Context, Poll, ready};
+use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::codec::{FramedRead, FramedWrite};
+
+use crate::rpc::write_timeout::WriteTimeout;
 
 use crate::rpc::codec::compress::{Compression, CompressionCodec};
 use crate::rpc::codec::frame::FrameLayout;
@@ -141,7 +144,7 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> StreamConnection<R, W> {
 
         StreamConnection {
             sink: StreamSink {
-                inner: FramedWrite::new(write, codec()),
+                inner: FramedWrite::new(WriteTimeout::new(write, None), codec()),
                 closed: false,
             },
             source: StreamSource {
@@ -183,9 +186,17 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> StreamConnection<R, W> {
 /// stream is finished (see the module docs).
 #[derive(Debug)]
 pub struct StreamSink<W> {
-    inner: FramedWrite<W, CompressionCodec<StreamCodec>>,
+    inner: FramedWrite<WriteTimeout<W>, CompressionCodec<StreamCodec>>,
     /// EOS was queued; nothing may follow it.
     closed: bool,
+}
+
+impl<W> StreamSink<W> {
+    /// Fail writes the peer makes no room for within `timeout` (the
+    /// builders' `write_timeout`).
+    pub(crate) fn set_write_timeout(&mut self, timeout: Option<Duration>) {
+        self.inner.get_mut().set_timeout(timeout);
+    }
 }
 
 impl<W: AsyncWrite + Unpin> StreamSink<W> {

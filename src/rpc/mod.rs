@@ -22,6 +22,7 @@ pub mod raw;
 pub mod server;
 pub mod stream;
 mod verb;
+mod write_timeout;
 
 pub use client::{
     BATCH_LEAKED_PANIC, Batch, CallOptions, Client, ClientBuilder, ManyReplies, NO_WAIT, Replies,

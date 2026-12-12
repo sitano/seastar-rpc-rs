@@ -45,6 +45,8 @@ pub struct ServerBuilder {
     pub(super) max_memory: usize,
     pub(super) reply_queue: usize,
     pub(super) negotiation_timeout: Option<Duration>,
+    pub(super) shutdown_timeout: Option<Duration>,
+    pub(super) write_timeout: Option<Duration>,
     accept_timeout: bool,
     accept_handler_duration: bool,
     compression: Vec<Compression>,
@@ -59,6 +61,8 @@ impl std::fmt::Debug for ServerBuilder {
             .field("max_memory", &self.max_memory)
             .field("reply_queue", &self.reply_queue)
             .field("negotiation_timeout", &self.negotiation_timeout)
+            .field("shutdown_timeout", &self.shutdown_timeout)
+            .field("write_timeout", &self.write_timeout)
             .field("accept_timeout", &self.accept_timeout)
             .field("accept_handler_duration", &self.accept_handler_duration)
             .field("compression", &self.compression)
@@ -75,6 +79,8 @@ impl Default for ServerBuilder {
             max_memory: 64 * 1024 * 1024,
             reply_queue: 1024,
             negotiation_timeout: None,
+            shutdown_timeout: None,
+            write_timeout: None,
             accept_timeout: true,
             accept_handler_duration: true,
             compression: Vec::new(),
@@ -184,10 +190,38 @@ impl ServerBuilder {
 
     /// How long a new connection may take to send its negotiation frame
     /// before the server hangs up (default: no limit). Without one, a peer
-    /// that connects and stays silent holds a task until shutdown.
+    /// that connects and stays silent holds a task until shutdown. Only the
+    /// read is covered: writing the server's reply is bounded by
+    /// [`write_timeout`](Self::write_timeout), with no limit without one.
     #[must_use]
     pub fn negotiation_timeout(mut self, timeout: Duration) -> Self {
         self.negotiation_timeout = Some(timeout);
+        self
+    }
+
+    /// How long a write to a call connection may wait for the peer to make
+    /// room before the server hangs up (default: no limit). Only time with
+    /// no progress at all counts, so a slow peer that keeps reading is fine.
+    /// Without one, a peer that stops reading replies stalls its connection
+    /// for good: handlers waiting to queue a reply keep their share of
+    /// `max_memory`, and [`Server::shutdown`] waits for it. Stream
+    /// connections handed to handlers get it too: a stuck sink write fails
+    /// with the I/O error.
+    #[must_use]
+    pub fn write_timeout(mut self, timeout: Duration) -> Self {
+        self.write_timeout = Some(timeout);
+        self
+    }
+
+    /// How long a shutdown waits for connections to drain before it gives up
+    /// on them (default: no limit). Past the deadline, handlers still
+    /// running are dropped with their calls unanswered, and connections are
+    /// closed with replies still queued. Without one, a handler that never
+    /// finishes or a peer that stops reading replies keeps
+    /// [`Server::shutdown`] waiting forever.
+    #[must_use]
+    pub fn shutdown_timeout(mut self, timeout: Duration) -> Self {
+        self.shutdown_timeout = Some(timeout);
         self
     }
 
@@ -245,6 +279,7 @@ impl ServerBuilder {
         let shared = Arc::new(Shared {
             memory: Arc::new(Semaphore::new(self.max_memory)),
             shutdown: shutdown.clone(),
+            abort: CancellationToken::new(),
             registry: Default::default(),
             stream_ready: Notify::new(),
             next_id: Default::default(),
@@ -296,6 +331,8 @@ pub(super) struct Shared {
     /// Admission of request bytes, `max_memory` permits.
     pub memory: Arc<Semaphore>,
     pub shutdown: CancellationToken,
+    /// Cancelled when `shutdown_timeout` runs out: running handlers stop.
+    pub abort: CancellationToken,
     pub registry: std::sync::Mutex<Registry>,
     /// Woken whenever a stream connection finishes negotiating.
     pub stream_ready: Notify,

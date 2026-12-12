@@ -30,6 +30,7 @@ use crate::rpc::stream::{ConnectionId, StreamConnection, StreamId};
 pub struct ClientBuilder {
     connect_timeout: Option<Duration>,
     default_timeout: Option<Duration>,
+    write_timeout: Option<Duration>,
     max_frame_size: usize,
     request_queue: usize,
     offer_timeout: bool,
@@ -43,6 +44,7 @@ impl Default for ClientBuilder {
         ClientBuilder {
             connect_timeout: None,
             default_timeout: None,
+            write_timeout: None,
             max_frame_size: 16 * 1024 * 1024,
             request_queue: 1024,
             offer_timeout: true,
@@ -71,6 +73,21 @@ impl ClientBuilder {
     #[must_use]
     pub fn default_timeout(mut self, timeout: Duration) -> Self {
         self.default_timeout = Some(timeout);
+        self
+    }
+
+    /// How long a write may wait for the server to make room before the
+    /// [`Client`] closes the connection and fails every pending call
+    /// (default: no limit). Only time with no progress at all counts.
+    /// Without one, a server that stops reading leaves the connection stuck:
+    /// calls time out one by one, but new ones queue behind the blocked
+    /// write. Applies to every connection this builder opens; on raw and
+    /// stream connections a stuck write fails with the I/O error and the
+    /// caller decides what to do. Not the negotiation: that is bounded by
+    /// [`connect_timeout`](Self::connect_timeout), with no limit without one.
+    #[must_use]
+    pub fn write_timeout(mut self, timeout: Duration) -> Self {
+        self.write_timeout = Some(timeout);
         self
     }
 
@@ -269,7 +286,7 @@ impl ClientBuilder {
 
         let layout = FrameLayout::new(&features, self.max_frame_size);
         Ok(RawConnection {
-            sender: RawSender::new(write, layout, compression),
+            sender: RawSender::new(write, layout, compression, self.write_timeout),
             receiver: RawReceiver::new(read, layout, compression),
             features,
         })
@@ -294,13 +311,10 @@ impl ClientBuilder {
         })?;
 
         let layout = FrameLayout::new(&features, self.max_frame_size);
-        Ok(StreamConnection::new(
-            read,
-            write,
-            layout,
-            compression,
-            StreamId(id),
-        ))
+        let mut stream = StreamConnection::new(read, write, layout, compression, StreamId(id));
+        stream.sink.set_write_timeout(self.write_timeout);
+
+        Ok(stream)
     }
 
     /// Send our offer, read the server's reply and resolve its compression.
