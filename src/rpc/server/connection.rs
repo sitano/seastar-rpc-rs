@@ -12,7 +12,7 @@
 //! memory admission before taking the next frame, which is how a busy
 //! server pushes back on the socket.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
@@ -53,10 +53,25 @@ pub type TcpStreamConnection = StreamConnection<OwnedReadHalf, OwnedWriteHalf>;
 /// Open call connections and the stream connections waiting to be claimed.
 #[derive(Default)]
 pub(crate) struct Registry {
-    /// Ids of negotiated call connections that still read requests.
-    parents: HashSet<u64>,
+    /// Negotiated call connections that still read requests, by id, with
+    /// the number of their entries in `streams`.
+    parents: HashMap<u64, usize>,
     /// Stream connections by their own id, not yet taken by a handler.
     streams: HashMap<u64, PendingStream>,
+}
+
+impl Registry {
+    /// Remove the parked stream `id`, if any, and uncount it from its parent.
+    fn remove_stream(&mut self, id: u64) -> Option<PendingStream> {
+        let stream = self.streams.remove(&id)?;
+
+        // The parent may be gone already; its count went with it.
+        if let Some(parked) = self.parents.get_mut(&stream.parent) {
+            *parked -= 1;
+        }
+
+        Some(stream)
+    }
 }
 
 struct PendingStream {
@@ -177,7 +192,7 @@ struct Parent {
 
 impl Parent {
     fn register(shared: &Arc<Shared>, id: u64) -> Self {
-        shared.registry.lock().unwrap().parents.insert(id);
+        shared.registry.lock().unwrap().parents.insert(id, 0);
 
         Self {
             shared: shared.clone(),
@@ -476,9 +491,12 @@ async fn accept_stream(
         let mut registry = shared.registry.lock().unwrap();
 
         // Unknown or already closed parent: refuse by hanging up, like the
-        // reference server does before replying.
-        if !registry.parents.contains(&parent) {
-            return;
+        // reference server does before replying. A parent at its limit of
+        // unclaimed streams is refused the same way, so a client can't hold
+        // sockets here without ever using them.
+        match registry.parents.get_mut(&parent) {
+            Some(parked) if *parked < shared.config.max_parked_streams => *parked += 1,
+            _ => return,
         }
 
         registry
@@ -494,7 +512,7 @@ async fn accept_stream(
         .await
         .is_err()
     {
-        shared.registry.lock().unwrap().streams.remove(&id);
+        shared.registry.lock().unwrap().remove_stream(id);
         shared.stream_ready.notify_waiters();
         return;
     }
@@ -535,7 +553,7 @@ pub(super) async fn take_stream(
             }
 
             if let Some(stream) = slot.conn.take() {
-                registry.streams.remove(&id.0);
+                registry.remove_stream(id.0);
                 return Some(stream);
             }
         }

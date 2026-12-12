@@ -45,6 +45,7 @@ pub struct ServerBuilder {
     pub(super) max_frame_size: usize,
     pub(super) max_memory: usize,
     pub(super) reply_queue: usize,
+    pub(super) max_parked_streams: usize,
     pub(super) negotiation_timeout: Option<Duration>,
     pub(super) shutdown_timeout: Option<Duration>,
     pub(super) write_timeout: Option<Duration>,
@@ -61,6 +62,7 @@ impl std::fmt::Debug for ServerBuilder {
             .field("max_frame_size", &self.max_frame_size)
             .field("max_memory", &self.max_memory)
             .field("reply_queue", &self.reply_queue)
+            .field("max_parked_streams", &self.max_parked_streams)
             .field("negotiation_timeout", &self.negotiation_timeout)
             .field("shutdown_timeout", &self.shutdown_timeout)
             .field("write_timeout", &self.write_timeout)
@@ -79,6 +81,7 @@ impl Default for ServerBuilder {
             max_frame_size: 16 * 1024 * 1024,
             max_memory: 64 * 1024 * 1024,
             reply_queue: 1024,
+            max_parked_streams: 64,
             negotiation_timeout: None,
             shutdown_timeout: None,
             write_timeout: None,
@@ -186,6 +189,17 @@ impl ServerBuilder {
     #[must_use]
     pub fn reply_queue(mut self, capacity: usize) -> Self {
         self.reply_queue = capacity.max(1);
+        self
+    }
+
+    /// Most stream connections one call connection may have open and not
+    /// yet claimed by a handler (default: 64). Past it the server hangs up
+    /// on a new stream connection during negotiation, as it does for an
+    /// unknown parent. Without a bound a client could open streams and never
+    /// use them, holding a socket each until its connection closes.
+    #[must_use]
+    pub fn max_parked_streams(mut self, n: usize) -> Self {
+        self.max_parked_streams = n;
         self
     }
 

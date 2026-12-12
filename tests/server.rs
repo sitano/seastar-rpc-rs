@@ -429,6 +429,25 @@ async fn stream_rules() {
     assert!(refused.is_err());
 }
 
+/// A parent at its limit of unclaimed streams is refused new ones until a
+/// handler claims one.
+#[tokio::test]
+async fn parked_streams_per_parent_are_limited() {
+    let (server, client) = start(builder().max_parked_streams(1)).await;
+
+    let parked = client.open_stream().await.unwrap();
+    assert!(client.open_stream().await.is_err());
+
+    // Claiming the parked stream frees its place.
+    assert_eq!(
+        client.call::<_, StreamId>(DOUBLE, parked.id).await.unwrap(),
+        parked.id
+    );
+    client.open_stream().await.unwrap();
+
+    server.shutdown().await;
+}
+
 #[tokio::test]
 async fn unclaimed_stream_dropped_with_parent() {
     let (server, client) = start(builder()).await;
