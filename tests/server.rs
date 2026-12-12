@@ -343,6 +343,34 @@ async fn request_over_memory_limit_is_rejected() {
 }
 
 #[tokio::test]
+async fn no_wait_request_over_memory_limit_gets_no_reply() {
+    let b = builder()
+        .max_memory(1024)
+        .no_wait_handler(FIRE, |_req| async { unreachable!("over the limit") });
+    let server = b.bind("127.0.0.1:0").await.unwrap();
+
+    // On the raw layer, so a reply would show up as a frame.
+    let conn = Client::builder()
+        .connect_raw(server.local_addr())
+        .await
+        .unwrap();
+    let (mut tx_raw, mut rx_raw) = (conn.sender, conn.receiver);
+
+    tx_raw
+        .send_request(1, FIRE, Bytes::from(vec![0u8; 2048]), None)
+        .await
+        .unwrap();
+    tx_raw
+        .send_request(2, ECHO, to_payload(&"ok"), None)
+        .await
+        .unwrap();
+
+    // The first frame back is the echo: nothing came for msg_id 1.
+    let reply = rx_raw.next().await.unwrap().unwrap();
+    assert_eq!(reply.msg_id, 2);
+}
+
+#[tokio::test]
 async fn memory_limit_bounds_concurrent_handlers() {
     let running = Arc::new(AtomicUsize::new(0));
     let peak = Arc::new(AtomicUsize::new(0));

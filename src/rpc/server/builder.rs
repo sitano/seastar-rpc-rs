@@ -20,8 +20,15 @@ use crate::rpc::server::connection::{self, Registry};
 use crate::rpc::server::{Reply, Request, Server};
 use crate::rpc::verb::Verb;
 
-/// A registered verb handler. `None` means "send no reply" (no-wait verbs).
-pub(super) type Handler = Arc<dyn Fn(Request) -> BoxFuture<'static, Option<Reply>> + Send + Sync>;
+/// A registered verb handler.
+#[derive(Clone)]
+pub(super) struct Handler {
+    /// Runs the call. `None` means "send no reply".
+    pub call: Arc<dyn Fn(Request) -> BoxFuture<'static, Option<Reply>> + Send + Sync>,
+    /// Registered with `no_wait_handler`: the server never replies, not even
+    /// with an exception it raises before the handler runs.
+    pub no_wait: bool,
+}
 
 /// Configures a [`Server`]: its verb handlers and the features it accepts.
 ///
@@ -122,7 +129,10 @@ impl ServerBuilder {
     {
         // shortcut: one boxed future per call, on top of the task spawn; a
         // generic handler table would avoid it at the cost of a typed server.
-        let handler: Handler = Arc::new(move |req| f(req).map(Some).boxed());
+        let handler = Handler {
+            call: Arc::new(move |req| f(req).map(Some).boxed()),
+            no_wait: false,
+        };
 
         self.handlers.insert(verb, handler);
         self
@@ -136,7 +146,10 @@ impl ServerBuilder {
         F: Fn(Request) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        let handler: Handler = Arc::new(move |req| f(req).map(|()| None).boxed());
+        let handler = Handler {
+            call: Arc::new(move |req| f(req).map(|()| None).boxed()),
+            no_wait: true,
+        };
 
         self.handlers.insert(verb, handler);
         self

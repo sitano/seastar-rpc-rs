@@ -280,6 +280,12 @@ async fn read_requests<R: AsyncRead + Unpin>(
         let cost = REQUEST_OVERHEAD + frame.payload.len();
 
         if cost > shared.config.max_memory {
+            // Seastar only logs this for a no-wait verb: its client keeps no
+            // pending entry for the `msg_id`, so a reply would be stray.
+            if handler.no_wait {
+                continue;
+            }
+
             let msg = Bytes::from_static(b"request is larger than the server's memory limit");
 
             if tx
@@ -329,7 +335,7 @@ async fn read_requests<R: AsyncRead + Unpin>(
         // A panic is caught so it ends only this call, as it would on the
         // handler's own task: the call gets no reply. Building the future
         // runs user code too (for `verb`, decoding and the closure body).
-        let Ok(mut call) = panic::catch_unwind(AssertUnwindSafe(|| handler(request))) else {
+        let Ok(mut call) = panic::catch_unwind(AssertUnwindSafe(|| (handler.call)(request))) else {
             continue;
         };
 
