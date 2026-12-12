@@ -151,6 +151,7 @@ pub struct Server {
 }
 
 impl Server {
+    /// Start configuring a server; same as [`ServerBuilder::new`].
     #[must_use]
     pub fn builder() -> ServerBuilder {
         ServerBuilder::new()
@@ -190,7 +191,10 @@ impl Drop for Server {
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct Request {
+    /// The verb the caller asked for, which picked this handler.
     pub verb: Verb,
+    /// The caller's id for this call, unique on its connection. The server
+    /// sends the reply under it; handlers only need it for logging.
     pub msg_id: i64,
     /// The encoded arguments.
     pub payload: Bytes,

@@ -9,12 +9,14 @@
 //! [`RemoteException::encode`](crate::rpc::RemoteException::encode) as its
 //! payload. The [`Server`](super::Server) is built on these two halves.
 
+use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use futures_util::{Sink, Stream};
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::time::Instant;
 use tokio_util::codec::{FramedRead, FramedWrite};
 
 use crate::rpc::write_timeout::WriteTimeout;
@@ -110,6 +112,11 @@ impl<W: AsyncWrite + Unpin> Sink<ResponseFrame> for RawReplies<W> {
 }
 
 impl ServerBuilder {
+    /// When the negotiation of a connection accepted now must be done by.
+    pub(super) fn negotiation_deadline(&self) -> Option<Instant> {
+        self.negotiation_timeout.map(|t| Instant::now() + t)
+    }
+
     /// Answer a client's negotiation over an already-open transport and
     /// return the raw halves. Uses the builder's feature settings,
     /// `max_frame_size`, `negotiation_timeout` and `write_timeout` (for the
@@ -121,8 +128,9 @@ impl ServerBuilder {
     ///
     /// [`Error::Protocol`] or [`Error::Closed`] if the negotiation frame is
     /// broken or missing, an I/O error, [`Error::Timeout`] if the
-    /// negotiation timeout passes, or [`Error::Unsupported`] for a stream
-    /// connection (`STREAM_PARENT`), which is closed unanswered.
+    /// negotiation timeout passes (it covers both the read and the reply),
+    /// or [`Error::Unsupported`] for a stream connection (`STREAM_PARENT`),
+    /// which is closed unanswered.
     pub async fn handshake_raw<R, W>(
         &self,
         mut read: R,
@@ -132,12 +140,8 @@ impl ServerBuilder {
         R: AsyncRead + Unpin,
         W: AsyncWrite + Unpin,
     {
-        let offer = match self.negotiation_timeout {
-            Some(t) => tokio::time::timeout(t, read_negotiation(&mut read))
-                .await
-                .map_err(|_| Error::Timeout)??,
-            None => read_negotiation(&mut read).await?,
-        };
+        let deadline = self.negotiation_deadline();
+        let offer = by_deadline(deadline, read_negotiation(&mut read)).await?;
 
         if offer.stream_parent.is_some() {
             return Err(Error::Unsupported(
@@ -147,9 +151,12 @@ impl ServerBuilder {
 
         let (features, compression) = self.negotiate(&offer, None);
 
-        write_negotiation(
-            &mut WriteTimeout::new(&mut write, self.write_timeout),
-            &features,
+        by_deadline(
+            deadline,
+            write_negotiation(
+                &mut WriteTimeout::new(&mut write, self.write_timeout),
+                &features,
+            ),
         )
         .await?;
 
@@ -161,5 +168,19 @@ impl ServerBuilder {
             offer,
             features,
         })
+    }
+}
+
+/// Run a negotiation step (the read or the reply write) until `deadline`,
+/// so both share one `negotiation_timeout`.
+pub(super) async fn by_deadline<T>(
+    deadline: Option<Instant>,
+    step: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    match deadline {
+        Some(d) => tokio::time::timeout_at(d, step)
+            .await
+            .map_err(|_| Error::Timeout)?,
+        None => step.await,
     }
 }

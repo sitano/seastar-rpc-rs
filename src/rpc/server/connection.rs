@@ -34,7 +34,7 @@ use crate::rpc::codec::exception::RemoteException;
 use crate::rpc::codec::frame::{FrameLayout, HANDLER_DURATION_UNKNOWN, ResponseFrame};
 use crate::rpc::codec::negotiation::{Features, read_negotiation, write_negotiation};
 use crate::rpc::server::builder::Shared;
-use crate::rpc::server::raw::{RawReplies, RawRequests};
+use crate::rpc::server::raw::{RawReplies, RawRequests, by_deadline};
 use crate::rpc::server::{ConnInfo, Reply, Request};
 use crate::rpc::stream::{StreamConnection, StreamId};
 use crate::rpc::write_timeout::WriteTimeout;
@@ -135,26 +135,19 @@ async fn handle(shared: Arc<Shared>, socket: TcpStream, peer: SocketAddr) {
 
     let (mut read, mut write) = socket.into_split();
 
-    let timeout = shared.config.negotiation_timeout;
-    let timed_out = async {
-        match timeout {
-            Some(t) => tokio::time::sleep(t).await,
-            None => std::future::pending().await,
-        }
-    };
+    let deadline = shared.config.negotiation_deadline();
 
     // A peer that never negotiates must not hold up shutdown.
     let offer = tokio::select! {
         () = shared.shutdown.cancelled() => return,
-        () = timed_out => return,
-        offer = read_negotiation(&mut read) => match offer {
+        offer = by_deadline(deadline, read_negotiation(&mut read)) => match offer {
             Ok(offer) => offer,
             Err(_) => return,
         },
     };
 
     if let Some(parent) = offer.stream_parent {
-        return accept_stream(&shared, read, write, &offer, parent).await;
+        return accept_stream(&shared, read, write, &offer, parent, deadline).await;
     }
 
     let id = shared.config.streaming.then(|| shared.next_connection_id());
@@ -167,7 +160,10 @@ async fn handle(shared: Arc<Shared>, socket: TcpStream, peer: SocketAddr) {
     let write_timeout = shared.config.write_timeout;
     let mut timed = WriteTimeout::new(&mut write, write_timeout);
 
-    if write_negotiation(&mut timed, &reply).await.is_ok() {
+    if by_deadline(deadline, write_negotiation(&mut timed, &reply))
+        .await
+        .is_ok()
+    {
         let layout = FrameLayout::new(&reply, shared.config.max_frame_size);
         let conn = Arc::new(ConnInfo {
             id,
@@ -272,7 +268,7 @@ async fn read_requests<R: AsyncRead + Unpin>(
         let received = Instant::now();
 
         let Some(handler) = shared.handler(frame.verb) else {
-            let reply = exception(frame.msg_id, RemoteException::UnknownVerb(frame.verb));
+            let reply = exception(frame.msg_id, &RemoteException::UnknownVerb(frame.verb));
 
             if tx.send(reply).await.is_err() {
                 return;
@@ -287,7 +283,7 @@ async fn read_requests<R: AsyncRead + Unpin>(
             let msg = Bytes::from_static(b"request is larger than the server's memory limit");
 
             if tx
-                .send(exception(frame.msg_id, RemoteException::User(msg)))
+                .send(exception(frame.msg_id, &RemoteException::User(msg)))
                 .await
                 .is_err()
             {
@@ -298,11 +294,12 @@ async fn read_requests<R: AsyncRead + Unpin>(
         }
 
         // Admission: waits while handlers hold too much request memory.
-        // `cost` fits in u32 because `max_memory` does.
         let permit = tokio::select! {
             biased;
             () = shared.shutdown.cancelled() => return,
-            permit = shared.memory.clone().acquire_many_owned(cost as u32) => {
+            permit = shared.memory.clone().acquire_many_owned(
+                u32::try_from(cost).expect("cost <= max_memory, which fits in u32"),
+            ) => {
                 permit.expect("memory semaphore is never closed")
             }
         };
@@ -419,7 +416,7 @@ fn reply_frame(msg_id: i64, start: Instant, reply: Option<Reply>) -> Option<Resp
 }
 
 /// An exception reply for a request no handler ran for.
-fn exception(msg_id: i64, e: RemoteException) -> ResponseFrame {
+fn exception(msg_id: i64, e: &RemoteException) -> ResponseFrame {
     ResponseFrame {
         msg_id: -msg_id,
         handler_duration: Some(HANDLER_DURATION_UNKNOWN),
@@ -477,6 +474,7 @@ async fn accept_stream(
     mut write: OwnedWriteHalf,
     offer: &Features,
     parent: u64,
+    deadline: Option<Instant>,
 ) {
     // Without streaming we handed out no ids, so any parent is unknown.
     if !shared.config.streaming {
@@ -508,7 +506,9 @@ async fn accept_stream(
 
     let timeout = shared.config.write_timeout;
 
-    if write_negotiation(&mut WriteTimeout::new(&mut write, timeout), &reply)
+    let mut timed = WriteTimeout::new(&mut write, timeout);
+
+    if by_deadline(deadline, write_negotiation(&mut timed, &reply))
         .await
         .is_err()
     {
