@@ -18,6 +18,8 @@ use futures_util::{Sink, SinkExt, Stream};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::codec::{FramedRead, FramedWrite};
 
+use crate::rpc::write_timeout::WriteTimeout;
+
 use crate::rpc::codec::compress::{Compression, CompressionCodec};
 use crate::rpc::codec::frame::{FrameLayout, RequestCodec, ResponseCodec};
 pub use crate::rpc::codec::frame::{RequestFrame, ResponseFrame};
@@ -39,15 +41,21 @@ pub struct RawConnection<R, W> {
 /// Write half: a `Sink` of request frames.
 #[derive(Debug)]
 pub struct RawSender<W> {
-    inner: FramedWrite<W, CompressionCodec<RequestCodec>>,
+    inner: FramedWrite<WriteTimeout<W>, CompressionCodec<RequestCodec>>,
     layout: FrameLayout,
 }
 
 impl<W: AsyncWrite + Unpin> RawSender<W> {
-    pub(crate) fn new(write: W, layout: FrameLayout, compression: Option<Compression>) -> Self {
+    /// `write_timeout` fails a write the peer makes no room for in time.
+    pub(crate) fn new(
+        write: W,
+        layout: FrameLayout,
+        compression: Option<Compression>,
+        write_timeout: Option<Duration>,
+    ) -> Self {
         let codec = CompressionCodec::new(RequestCodec::new(layout), layout, compression);
         RawSender {
-            inner: FramedWrite::new(write, codec),
+            inner: FramedWrite::new(WriteTimeout::new(write, write_timeout), codec),
             layout,
         }
     }

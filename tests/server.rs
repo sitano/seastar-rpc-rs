@@ -487,6 +487,205 @@ async fn shutdown_drains_in_flight_calls() {
 }
 
 #[tokio::test]
+async fn shutdown_timeout_drops_stuck_handler() {
+    /// Sets the flag when the handler's future is dropped.
+    struct Dropped(Arc<AtomicUsize>);
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let entered = Arc::new(Notify::new());
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let (e, d) = (entered.clone(), dropped.clone());
+    let b = builder()
+        .shutdown_timeout(Duration::from_millis(100))
+        .handler(SLOW, move |_req| {
+            let (e, guard) = (e.clone(), Dropped(d.clone()));
+            async move {
+                let _guard = guard;
+                e.notify_one();
+                std::future::pending().await
+            }
+        });
+    let (server, client) = start(b).await;
+
+    let call = tokio::spawn({
+        let client = client.clone();
+        async move { client.call::<_, u64>(SLOW, ()).await }
+    });
+
+    entered.notified().await;
+    tokio::time::timeout(Duration::from_secs(5), server.shutdown())
+        .await
+        .unwrap();
+
+    assert_eq!(dropped.load(Ordering::SeqCst), 1);
+    let err = call.await.unwrap().unwrap_err();
+    assert!(matches!(err, Error::Closed), "{err:?}");
+}
+
+#[tokio::test]
+async fn write_timeout_drops_peer_that_stops_reading() {
+    let server = builder()
+        .write_timeout(Duration::from_millis(100))
+        .bind("127.0.0.1:0")
+        .await
+        .unwrap();
+    let conn = Client::builder()
+        .connect_raw(server.local_addr())
+        .await
+        .unwrap();
+    let (mut tx_raw, _rx_raw) = (conn.sender, conn.receiver);
+
+    // Echo far more than the socket buffers hold and never read a reply.
+    // Sending stalls too once the server's reader waits on its full reply
+    // queue, so it runs on its own task.
+    let big = "x".repeat(1 << 20);
+    let flood = tokio::spawn(async move {
+        for id in 1..=256 {
+            if tx_raw
+                .send_request(id, ECHO, to_payload(&big), None)
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+    });
+
+    // Let the writer block on the full socket before shutting down.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    // No `shutdown_timeout`: the write timeout alone frees the connection.
+    tokio::time::timeout(Duration::from_secs(5), server.shutdown())
+        .await
+        .unwrap();
+    flood.abort();
+}
+
+#[tokio::test]
+async fn client_write_timeout_fails_calls_to_server_that_stops_reading() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    // Negotiates, then holds the connection and never reads a request.
+    let peer = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let (read, write) = socket.into_split();
+        let conn = Server::builder().handshake_raw(read, write).await.unwrap();
+        std::future::pending::<()>().await;
+        drop(conn);
+    });
+
+    let client = Client::builder()
+        .write_timeout(Duration::from_millis(100))
+        .connect(addr)
+        .await
+        .unwrap();
+
+    // Far more than the socket buffers hold.
+    let big = "x".repeat(1 << 20);
+    let calls = (0..256).map(|_| client.call::<_, String>(ECHO, big.as_str()));
+    let results = tokio::time::timeout(Duration::from_secs(5), join_all(calls))
+        .await
+        .unwrap();
+
+    let err = results.into_iter().find_map(Result::err).unwrap();
+    assert!(
+        matches!(&err, Error::Io(e) if e.kind() == std::io::ErrorKind::TimedOut),
+        "{err:?}"
+    );
+    peer.abort();
+}
+
+#[tokio::test]
+async fn write_timeout_fails_stream_sink_peer_does_not_read() {
+    const FLOOD: Verb = 40;
+
+    let (done_tx, mut done_rx) = mpsc::channel(1);
+    let b = builder()
+        .write_timeout(Duration::from_millis(100))
+        .handler(FLOOD, move |req| {
+            let done_tx = done_tx.clone();
+            async move {
+                let id: StreamId = req.decode()?;
+                let mut stream = req.take_stream(id).await?;
+
+                // Writes until the sink fails, then reports why.
+                tokio::spawn(async move {
+                    let big = "x".repeat(1 << 20);
+                    let err = loop {
+                        if let Err(e) = stream.sink.send_item(big.as_str()).await {
+                            break e;
+                        }
+                    };
+                    let _ = done_tx.send(err).await;
+                });
+
+                Ok(to_payload(&()))
+            }
+        });
+    let (_server, client) = start(b).await;
+
+    // Opened and named in a call, then never read.
+    let stream = client.open_stream().await.unwrap();
+    client.call::<_, ()>(FLOOD, stream.id).await.unwrap();
+
+    let err = tokio::time::timeout(Duration::from_secs(5), done_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(&err, Error::Io(e) if e.kind() == std::io::ErrorKind::TimedOut),
+        "{err:?}"
+    );
+    drop(stream);
+}
+
+#[tokio::test]
+async fn write_timeout_fails_raw_sender_to_server_that_stops_reading() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    // Negotiates, then holds the connection and never reads a request.
+    let peer = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let (read, write) = socket.into_split();
+        let conn = Server::builder().handshake_raw(read, write).await.unwrap();
+        std::future::pending::<()>().await;
+        drop(conn);
+    });
+
+    let conn = Client::builder()
+        .write_timeout(Duration::from_millis(100))
+        .connect_raw(addr)
+        .await
+        .unwrap();
+    let mut tx_raw = conn.sender;
+
+    let big = to_payload(&"x".repeat(1 << 20));
+    let flood = async {
+        for id in 1.. {
+            if let Err(e) = tx_raw.send_request(id, ECHO, big.clone(), None).await {
+                return e;
+            }
+        }
+        unreachable!()
+    };
+    let err = tokio::time::timeout(Duration::from_secs(5), flood)
+        .await
+        .unwrap();
+
+    assert!(
+        matches!(&err, Error::Io(e) if e.kind() == std::io::ErrorKind::TimedOut),
+        "{err:?}"
+    );
+    peer.abort();
+}
+
+#[tokio::test]
 async fn shutdown_with_idle_unnegotiated_peer() {
     let server = builder().bind("127.0.0.1:0").await.unwrap();
 

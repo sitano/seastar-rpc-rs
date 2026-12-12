@@ -11,10 +11,13 @@
 
 use std::pin::Pin;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use futures_util::{Sink, Stream};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::codec::{FramedRead, FramedWrite};
+
+use crate::rpc::write_timeout::WriteTimeout;
 
 use crate::rpc::codec::compress::{Compression, CompressionCodec};
 use crate::rpc::codec::frame::{
@@ -67,15 +70,21 @@ impl<R: AsyncRead + Unpin> Stream for RawRequests<R> {
 /// Write half: a `Sink` of response frames.
 #[derive(Debug)]
 pub struct RawReplies<W> {
-    inner: FramedWrite<W, CompressionCodec<ResponseCodec>>,
+    inner: FramedWrite<WriteTimeout<W>, CompressionCodec<ResponseCodec>>,
 }
 
 impl<W: AsyncWrite + Unpin> RawReplies<W> {
-    pub(crate) fn new(write: W, layout: FrameLayout, compression: Option<Compression>) -> Self {
+    /// `write_timeout` fails a write the peer makes no room for in time.
+    pub(crate) fn new(
+        write: W,
+        layout: FrameLayout,
+        compression: Option<Compression>,
+        write_timeout: Option<Duration>,
+    ) -> Self {
         let codec = CompressionCodec::new(ResponseCodec::new(layout), layout, compression);
 
         RawReplies {
-            inner: FramedWrite::new(write, codec),
+            inner: FramedWrite::new(WriteTimeout::new(write, write_timeout), codec),
         }
     }
 }
@@ -103,7 +112,8 @@ impl<W: AsyncWrite + Unpin> Sink<ResponseFrame> for RawReplies<W> {
 impl ServerBuilder {
     /// Answer a client's negotiation over an already-open transport and
     /// return the raw halves. Uses the builder's feature settings,
-    /// `max_frame_size` and `negotiation_timeout`; its handlers, memory
+    /// `max_frame_size`, `negotiation_timeout` and `write_timeout` (for the
+    /// negotiation reply and every reply after it); its handlers, memory
     /// limit and reply queue are for a [`Server`](super::Server) only. No
     /// `CONNECTION_ID` is sent, since there is no stream registry.
     ///
@@ -137,13 +147,17 @@ impl ServerBuilder {
 
         let (features, compression) = self.negotiate(&offer, None);
 
-        write_negotiation(&mut write, &features).await?;
+        write_negotiation(
+            &mut WriteTimeout::new(&mut write, self.write_timeout),
+            &features,
+        )
+        .await?;
 
         let layout = FrameLayout::new(&features, self.max_frame_size);
 
         Ok(RawServerConnection {
             requests: RawRequests::new(read, layout, compression),
-            replies: RawReplies::new(write, layout, compression),
+            replies: RawReplies::new(write, layout, compression, self.write_timeout),
             offer,
             features,
         })

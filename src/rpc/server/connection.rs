@@ -28,6 +28,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, mpsc};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 use crate::rpc::codec::exception::RemoteException;
 use crate::rpc::codec::frame::{FrameLayout, HANDLER_DURATION_UNKNOWN, ResponseFrame};
@@ -36,6 +37,7 @@ use crate::rpc::server::builder::Shared;
 use crate::rpc::server::raw::{RawReplies, RawRequests};
 use crate::rpc::server::{ConnInfo, Reply, Request};
 use crate::rpc::stream::{StreamConnection, StreamId};
+use crate::rpc::write_timeout::WriteTimeout;
 
 /// Most replies written before one flush.
 const MAX_BATCH: usize = 64;
@@ -87,7 +89,25 @@ pub(super) async fn accept_loop(shared: Arc<Shared>, listener: TcpListener) {
     // Stop accepting, then let every connection drain its in-flight calls.
     drop(listener);
 
-    while conns.join_next().await.is_some() {}
+    let Some(deadline) = shared.config.shutdown_timeout else {
+        // No deadline: a stuck handler or a peer that stops reading replies
+        // keeps its connection, and so this loop, waiting forever.
+        while conns.join_next().await.is_some() {}
+        return;
+    };
+
+    let drained = tokio::time::timeout(deadline, async {
+        while conns.join_next().await.is_some() {}
+    })
+    .await;
+
+    if drained.is_err() {
+        // Out of time: stop the handlers still running (they live on tasks
+        // of their own), then drop the connections with whatever replies
+        // they still hold.
+        shared.abort.cancel();
+        conns.shutdown().await;
+    }
 }
 
 async fn handle(shared: Arc<Shared>, socket: TcpStream, peer: SocketAddr) {
@@ -124,7 +144,10 @@ async fn handle(shared: Arc<Shared>, socket: TcpStream, peer: SocketAddr) {
     // right after negotiating finds its parent.
     let parent = id.map(|id| Parent::register(&shared, id));
 
-    if write_negotiation(&mut write, &reply).await.is_ok() {
+    let write_timeout = shared.config.write_timeout;
+    let mut timed = WriteTimeout::new(&mut write, write_timeout);
+
+    if write_negotiation(&mut timed, &reply).await.is_ok() {
         let layout = FrameLayout::new(&reply, shared.config.max_frame_size);
         let conn = Arc::new(ConnInfo {
             id,
@@ -134,7 +157,7 @@ async fn handle(shared: Arc<Shared>, socket: TcpStream, peer: SocketAddr) {
         });
 
         let requests = RawRequests::new(read, layout, compression);
-        let replies = RawReplies::new(write, layout, compression);
+        let replies = RawReplies::new(write, layout, compression, write_timeout);
 
         serve_calls(conn, parent, requests, replies).await;
     }
@@ -182,20 +205,22 @@ async fn serve_calls<R, W>(
     let writer = write_replies(replies, rx);
     tokio::pin!(writer);
 
-    tokio::select! {
-        () = read_requests(&conn, requests, tx) => {}
+    let writer_done = tokio::select! {
+        () = read_requests(&conn, requests, tx) => false,
         // The reader holds a sender, so the writer only ends early on a
-        // write error.
-        () = &mut writer => {}
-    }
+        // write error (or write timeout).
+        () = &mut writer => true,
+    };
 
     // The parent is gone for streams from here on: unclaimed ones are
     // dropped, which aborts them on the client.
     drop(parent);
 
     // Handlers still running hold senders; the writer ends after the last
-    // one has replied.
-    writer.await;
+    // one has replied. A finished writer must not be polled again.
+    if !writer_done {
+        writer.await;
+    }
 }
 
 async fn read_requests<R: AsyncRead + Unpin>(
@@ -314,7 +339,14 @@ async fn read_requests<R: AsyncRead + Unpin>(
                 }
             }
             Ok(Poll::Pending) => {
-                tokio::spawn(run(call, msg_id, start, tx.clone(), permit));
+                tokio::spawn(run(
+                    call,
+                    msg_id,
+                    start,
+                    tx.clone(),
+                    permit,
+                    shared.abort.clone(),
+                ));
             }
             Err(_) => {}
         }
@@ -329,8 +361,14 @@ async fn run(
     start: Instant,
     tx: mpsc::Sender<ResponseFrame>,
     _permit: OwnedSemaphorePermit,
+    abort: CancellationToken,
 ) {
-    if let Some(frame) = reply_frame(msg_id, start, call.await) {
+    let reply = tokio::select! {
+        () = abort.cancelled() => return,
+        reply = call => reply,
+    };
+
+    if let Some(frame) = reply_frame(msg_id, start, reply) {
         // A closed queue means the connection failed; nobody is left to tell.
         let _ = tx.send(frame).await;
     }
@@ -442,14 +480,20 @@ async fn accept_stream(
 
     let (reply, compression) = shared.config.negotiate(offer, Some(id));
 
-    if write_negotiation(&mut write, &reply).await.is_err() {
+    let timeout = shared.config.write_timeout;
+
+    if write_negotiation(&mut WriteTimeout::new(&mut write, timeout), &reply)
+        .await
+        .is_err()
+    {
         shared.registry.lock().unwrap().streams.remove(&id);
         shared.stream_ready.notify_waiters();
         return;
     }
 
     let layout = FrameLayout::new(&reply, shared.config.max_frame_size);
-    let stream = StreamConnection::new(read, write, layout, compression, StreamId(id));
+    let mut stream = StreamConnection::new(read, write, layout, compression, StreamId(id));
+    stream.sink.set_write_timeout(timeout);
 
     // The slot is gone if the parent closed meanwhile; dropping the
     // connection then aborts the stream.
