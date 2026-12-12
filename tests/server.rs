@@ -812,6 +812,34 @@ async fn silent_peer_dropped_after_negotiation_timeout() {
 }
 
 #[tokio::test]
+async fn negotiation_timeout_covers_the_reply_write() {
+    use seastar_rpc::rpc::codec::negotiation::{Features, write_negotiation};
+
+    // A 1-byte pipe: the server's reply can't fit while the client reads
+    // nothing, like a peer with a zero receive window.
+    let (mut client_io, server_io) = tokio::io::duplex(1);
+
+    tokio::spawn(async move {
+        write_negotiation(&mut client_io, &Features::default())
+            .await
+            .unwrap();
+        std::future::pending::<()>().await;
+    });
+
+    let (read, write) = tokio::io::split(server_io);
+    let res = tokio::time::timeout(
+        Duration::from_secs(5),
+        Server::builder()
+            .negotiation_timeout(Duration::from_millis(50))
+            .handshake_raw(read, write),
+    )
+    .await
+    .unwrap();
+
+    assert!(matches!(res, Err(Error::Timeout)), "{res:?}");
+}
+
+#[tokio::test]
 async fn raw_server_over_any_transport() {
     use futures_util::SinkExt;
     use seastar_rpc::rpc::raw::ResponseFrame;

@@ -94,6 +94,7 @@ impl Default for ServerBuilder {
 }
 
 impl ServerBuilder {
+    /// A builder with no handlers and the default limits and features.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -203,11 +204,12 @@ impl ServerBuilder {
         self
     }
 
-    /// How long a new connection may take to send its negotiation frame
-    /// before the server hangs up (default: no limit). Without one, a peer
-    /// that connects and stays silent holds a task until shutdown. Only the
-    /// read is covered: writing the server's reply is bounded by
-    /// [`write_timeout`](Self::write_timeout), with no limit without one.
+    /// How long a new connection may take to negotiate, from accept until
+    /// the server's reply is written, before the server hangs up (default:
+    /// no limit). Without one, a peer that connects and stays silent, or
+    /// never reads the reply, holds a task until shutdown.
+    /// [`write_timeout`](Self::write_timeout) applies to the reply as well;
+    /// whichever runs out first wins.
     #[must_use]
     pub fn negotiation_timeout(mut self, timeout: Duration) -> Self {
         self.negotiation_timeout = Some(timeout);
@@ -296,9 +298,9 @@ impl ServerBuilder {
             shutdown: shutdown.clone(),
             abort: CancellationToken::new(),
             handlers: TaskTracker::new(),
-            registry: Default::default(),
+            registry: std::sync::Mutex::default(),
             stream_ready: Notify::new(),
-            next_id: Default::default(),
+            next_id: std::sync::atomic::AtomicU64::new(0),
             config: self,
         });
 
