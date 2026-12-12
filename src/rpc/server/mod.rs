@@ -133,7 +133,7 @@ pub use self::raw::{RawReplies, RawRequests, RawServerConnection};
 use crate::rpc::codec::exception::RemoteException;
 use crate::rpc::codec::negotiation::Features;
 use crate::rpc::codec::serialize::{Decode, from_payload};
-use crate::rpc::error::{DecodeError, Error, Result};
+use crate::rpc::error::DecodeError;
 use crate::rpc::stream::{ConnectionId, StreamId};
 use crate::rpc::verb::Verb;
 
@@ -256,26 +256,30 @@ impl Request {
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidState`] if no stream of this connection has that id,
-    /// or it was already taken.
-    pub async fn take_stream(&self, id: StreamId) -> Result<TcpStreamConnection> {
+    /// A `USER` [`RemoteException`] if no stream of this connection has that
+    /// id, or it was already taken. The id came from the caller, so `?` in a
+    /// handler sends that exception back as is.
+    pub async fn take_stream(
+        &self,
+        id: StreamId,
+    ) -> std::result::Result<TcpStreamConnection, RemoteException> {
         connection::take_stream(&self.conn.shared, self.conn.id, id)
             .await
-            .ok_or(Error::InvalidState("no such stream on this connection"))
+            .ok_or_else(|| RemoteException::User("no such stream on this connection".into()))
     }
 }
 
 /// A payload that doesn't decode becomes a `USER` exception with the
-/// decode error's message.
+/// decode error's message. The caller sent that payload, so the message
+/// tells it nothing it didn't already have.
+///
+/// There is deliberately no `From<`[`Error`](crate::rpc::Error)`>`: with
+/// it, `?` on any error in a handler would send `e.to_string()` to the
+/// caller, and that text can carry I/O errors, peer addresses and protocol
+/// details of this server. A handler that wants to report such an error
+/// builds the [`RemoteException`] itself and chooses what the caller sees.
 impl From<DecodeError> for RemoteException {
     fn from(e: DecodeError) -> Self {
-        RemoteException::User(e.to_string().into())
-    }
-}
-
-/// An error in a handler becomes a `USER` exception with its message.
-impl From<Error> for RemoteException {
-    fn from(e: Error) -> Self {
         RemoteException::User(e.to_string().into())
     }
 }
