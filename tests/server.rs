@@ -495,7 +495,9 @@ impl Drop for Dropped {
     }
 }
 
-#[tokio::test]
+// Multi-threaded: the cancelled handler is dropped on another worker, and
+// shutdown must still not return before that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shutdown_timeout_drops_stuck_handler() {
     let entered = Arc::new(Notify::new());
     let dropped = Arc::new(AtomicUsize::new(0));
