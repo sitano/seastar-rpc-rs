@@ -89,25 +89,30 @@ pub(super) async fn accept_loop(shared: Arc<Shared>, listener: TcpListener) {
     // Stop accepting, then let every connection drain its in-flight calls.
     drop(listener);
 
-    let Some(deadline) = shared.config.shutdown_timeout else {
+    if let Some(deadline) = shared.config.shutdown_timeout {
+        let drained = tokio::time::timeout(deadline, async {
+            while conns.join_next().await.is_some() {}
+        })
+        .await;
+
+        if drained.is_err() {
+            // Out of time: stop the handlers still running (they live on
+            // tasks of their own), then drop the connections with whatever
+            // replies they still hold.
+            shared.abort.cancel();
+            conns.shutdown().await;
+        }
+    } else {
         // No deadline: a stuck handler or a peer that stops reading replies
         // keeps its connection, and so this loop, waiting forever.
         while conns.join_next().await.is_some() {}
-        return;
-    };
-
-    let drained = tokio::time::timeout(deadline, async {
-        while conns.join_next().await.is_some() {}
-    })
-    .await;
-
-    if drained.is_err() {
-        // Out of time: stop the handlers still running (they live on tasks
-        // of their own), then drop the connections with whatever replies
-        // they still hold.
-        shared.abort.cancel();
-        conns.shutdown().await;
     }
+
+    // Cancelled handler tasks may still be running their drop on another
+    // worker, and those of a connection whose writer failed end on their
+    // own. Either way they end promptly; wait so none outlives shutdown.
+    shared.handlers.close();
+    shared.handlers.wait().await;
 }
 
 async fn handle(shared: Arc<Shared>, socket: TcpStream, peer: SocketAddr) {
@@ -339,7 +344,7 @@ async fn read_requests<R: AsyncRead + Unpin>(
                 }
             }
             Ok(Poll::Pending) => {
-                tokio::spawn(run(
+                shared.handlers.spawn(run(
                     call,
                     msg_id,
                     start,

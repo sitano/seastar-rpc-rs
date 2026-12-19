@@ -9,6 +9,7 @@ use futures_util::future::BoxFuture;
 use tokio::net::{TcpListener, ToSocketAddrs};
 use tokio::sync::{Notify, Semaphore};
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 
 use crate::rpc::codec::compress::Compression;
 use crate::rpc::codec::exception::RemoteException;
@@ -280,6 +281,7 @@ impl ServerBuilder {
             memory: Arc::new(Semaphore::new(self.max_memory)),
             shutdown: shutdown.clone(),
             abort: CancellationToken::new(),
+            handlers: TaskTracker::new(),
             registry: Default::default(),
             stream_ready: Notify::new(),
             next_id: Default::default(),
@@ -333,6 +335,9 @@ pub(super) struct Shared {
     pub shutdown: CancellationToken,
     /// Cancelled when `shutdown_timeout` runs out: running handlers stop.
     pub abort: CancellationToken,
+    /// Handlers that did not finish on their first poll, each on its own
+    /// task. Shutdown waits for them, so none outlives it.
+    pub handlers: TaskTracker,
     pub registry: std::sync::Mutex<Registry>,
     /// Woken whenever a stream connection finishes negotiating.
     pub stream_ready: Notify,
