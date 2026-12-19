@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::fmt::Display;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -156,15 +155,17 @@ impl ServerBuilder {
     }
 
     /// Register a typed handler: the payload is decoded as `Args` and the
-    /// returned value encoded as the reply. A payload that doesn't decode,
-    /// or an `Err` from the handler, is sent back as a `USER` exception with
-    /// the error's message.
+    /// returned value encoded as the reply. A payload that doesn't decode is
+    /// sent back as a `USER` exception with the decode error's message. An
+    /// `Err` from the handler is sent back as the [`RemoteException`] it
+    /// converts into, so the handler chooses what the caller sees; use
+    /// [`Infallible`](std::convert::Infallible) for a handler that can't fail.
     #[must_use]
     pub fn verb<Args, Ret, E, F, Fut>(self, verb: Verb, f: F) -> Self
     where
         Args: Decode,
         Ret: Encode,
-        E: Display,
+        E: Into<RemoteException>,
         F: Fn(Args) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = std::result::Result<Ret, E>> + Send + 'static,
     {
@@ -173,9 +174,7 @@ impl ServerBuilder {
             let call = from_payload::<Args>(req.payload).map(&f);
 
             async move {
-                let ret = call?
-                    .await
-                    .map_err(|e| RemoteException::User(e.to_string().into()))?;
+                let ret = call?.await.map_err(Into::into)?;
 
                 Ok(to_payload(&ret))
             }

@@ -287,3 +287,10 @@ impl From<DecodeError> for RemoteException {
         RemoteException::User(e.to_string().into())
     }
 }
+
+/// Lets a typed handler that can't fail return `Result<_, Infallible>`.
+impl From<std::convert::Infallible> for RemoteException {
+    fn from(e: std::convert::Infallible) -> Self {
+        match e {}
+    }
+}

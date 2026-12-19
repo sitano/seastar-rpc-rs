@@ -10,7 +10,9 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use seastar_rpc::rpc::{CallOptions, Client, Compression, Error, Server, Verb, to_payload};
+use seastar_rpc::rpc::{
+    CallOptions, Client, Compression, Error, RemoteException, Server, Verb, to_payload,
+};
 use tokio::sync::mpsc;
 
 // jemalloc for steadier numbers under many threads than the system allocator.
@@ -37,7 +39,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // A client that connects and never negotiates is dropped after this.
         .negotiation_timeout(Duration::from_secs(5))
         // `verb` decodes the arguments and encodes the return value; the
-        // error type only needs `Display`.
+        // error type converts into the `RemoteException` the caller gets.
         .verb(ADD, |(a, b): (i32, i32)| async move {
             Ok::<_, Infallible>(a + b)
         })
@@ -53,10 +55,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
             Ok(to_payload(&s))
         })
-        // An `Err` goes back to the caller as a `USER` exception.
+        // An `Err` goes back to the caller as the exception it names.
         .verb(SQRT, |x: i32| async move {
             if x < 0 {
-                return Err(format!("sqrt of negative {x}"));
+                let msg = format!("sqrt of negative {x}");
+                return Err(RemoteException::User(msg.into()));
             }
             Ok(f64::from(x).sqrt() as i32)
         })
