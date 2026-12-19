@@ -1,6 +1,127 @@
 # Release notes
 
-## 0.3.0 (unreleased)
+## 0.4.0 (2026-12-19)
+
+Changes since 0.3.0. This release adds a server; the crate was client-only
+before. Two small breaks, both for code that only exists on the new server
+API: see [Breaking changes](#breaking-changes).
+
+### Highlights
+
+- **Server.** `Server::builder()` registers a handler per verb and serves
+  Seastar RPC clients over TCP, calls and `rpc::sink` / `rpc::source`
+  streams included. The C++ `rpc_client` runs against it
+  (`make test-interop-server`).
+- **Raw server layer.** `ServerBuilder::handshake_raw` negotiates over any
+  `AsyncRead + AsyncWrite` and returns the request frames and a reply sink,
+  the counterpart of the client's `handshake_raw`.
+- **Timeouts for stuck peers.** `write_timeout` on both builders; on the
+  server also `negotiation_timeout` and `shutdown_timeout`.
+
+### Added
+
+- Handlers, one of:
+  - `verb`: typed arguments and result, decoded and encoded for you.
+  - `handler`: sees the whole `Request` and returns the raw reply.
+  - `no_wait_handler`: for one-way verbs, never replies.
+- Handler errors and bad arguments go back as a `USER` exception; a verb
+  with no handler gets `UNKNOWN_VERB`.
+- `Request::take_stream` claims a stream the client passed as a sink or
+  source argument. `Request::features` shows what was negotiated (for
+  example the `ISOLATION` cookie, compression, timeouts).
+- Server features: `TIMEOUT`, `HANDLER_DURATION`, `ISOLATION` and `COMPRESS`
+  (LZ4, LZ4_FRAGMENTED) are accepted as the builder allows
+  (`accept_timeout`, `accept_handler_duration`, `accept_compression`,
+  `streaming`). Requests whose deadline passed while queued are dropped.
+- Limits: `max_frame_size`, `max_memory` (server-wide cap on the bytes of
+  requests being handled; reading pauses when it is used up), `reply_queue`,
+  `max_parked_streams` (default 64: unclaimed stream connections per parent).
+- Timeouts: `negotiation_timeout` (off by default) bounds the client's offer
+  and our reply; `write_timeout` fails a write the peer makes no room for
+  (the timer runs only while a write is blocked, so a slow reader that keeps
+  reading never trips it); `shutdown_timeout` cancels handlers that never
+  finish. `ClientBuilder::write_timeout` is the client side. Raw and stream
+  connections get the write timeout too.
+- `Server::shutdown` stops accepting and reading, lets running handlers
+  reply, then closes.
+- `RawServerConnection`, `RawRequests`, `RawReplies`, and
+  `From<Infallible> for RemoteException`.
+- `missing_docs` is now enforced; 29 public items gained docs.
+- Examples: `server_calls`, `server_streaming`, `server_raw`,
+  `server_negotiation` (each runs a server and a client in one process, no
+  C++ needed; `make server-examples`), and `examples/server.rs`, the C++
+  reference verb table in Rust (`make rust-server`).
+- Benchmarks run the Rust server and the C++ server, with the Rust client
+  and with a C++ client (`benches/cpp_client.rs`).
+
+### Breaking changes
+
+- **Client examples are renamed** to `client_calls`, `client_concurrent`,
+  `client_batches`, `client_raw`, `client_streaming` and `client_serde`
+  (`client` is unchanged). Update any `cargo run --example` lines.
+- **Minimum tokio is 1.39** (was 1.38), for the reply batching below.
+  `tokio-util` now needs its `rt` feature, which the crate enables itself.
+- Server API changes made before it was ever released, listed for
+  anyone building from git: `verb()` handlers now return
+  `E: Into<RemoteException>`, and `From<rpc::Error> for RemoteException` does
+  not exist. A handler that wants to send an error text builds its own
+  `RemoteException::User(..)`. Handlers that cannot fail return
+  `Ok::<_, Infallible>(..)`.
+
+### Fixed
+
+All of these concern the server added in this release; none affects 0.3.0.
+
+- A request with `msg_id <= 0` closes the connection. It used to panic on
+  `i64::MIN` in debug builds and could be answered on another call's id.
+- A panic while a handler is being built (before its future exists) no
+  longer drops the connection and its in-flight replies; the call gets no
+  reply and the registry entry for the parent is still cleaned up.
+- Internal error text (I/O errors, peer addresses) is no longer sent to
+  callers.
+- An oversize `no_wait` request gets no reply, as promised.
+- Handlers still running when the reply writer fails are dropped, so they
+  cannot hold `max_memory` permits forever.
+- `Server::shutdown` waits for handler tasks, so nothing a handler holds
+  outlives the server.
+- A peer that stops reading no longer blocks the reply writer, and with it
+  `shutdown`, forever. A writer that failed early is no longer awaited twice
+  (a panic).
+- The negotiation reply is bounded by `negotiation_timeout`, not just the
+  read.
+
+### Performance
+
+- Replies to calls in flight together leave in one write instead of one
+  write per reply. Time per iteration, Rust client, one server core
+  (`docs/benchmarks.md`):
+
+  | Workload             | Before  | After   | C++ server |
+  |----------------------|---------|---------|------------|
+  | add/pipelined/128    | 247 µs  | 99 µs   | 77 µs      |
+  | add/batch/128        | 235 µs  | 70 µs   | 50 µs      |
+  | add/latency          | 5.5 µs  | 4.9 µs  | 5.3 µs     |
+
+  A handler is polled once on its connection task and spawned only if it is
+  still pending, so code before its first `.await` runs on the connection
+  task. A CPU-heavy handler should use `spawn_blocking`, as on Seastar.
+- The reference doubling verb queues stream replies and flushes once:
+  `stream/batch_items/1024` went from 1.08 ms to 80 µs. A stream handler
+  should use `feed_item` plus one `flush` for the same effect.
+
+### Known gaps
+
+Tracked in `docs/`: request payloads are buffered whole before memory
+admission (`DESIGN_server_P4_admit_before_reading_payload.md`), no read or
+keepalive timeouts, no handler deadline, no logging of why a connection was
+dropped, and calls still run slower than on C++ with many in flight.
+
+### Dependencies
+
+- `tokio` 1.39 or later; `tokio-util` with `rt`.
+- Dev: `tikv-jemallocator` (examples and benches).
+
+## 0.3.0 (2026-11-01)
 
 Changes since 0.2.0. One small break: see
 [Breaking changes](#breaking-changes).
