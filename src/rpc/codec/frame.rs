@@ -30,6 +30,7 @@ pub struct FrameLayout {
 }
 
 impl FrameLayout {
+    /// The layout for a connection that negotiated `negotiated`.
     pub fn new(negotiated: &Features, max_frame_size: usize) -> Self {
         FrameLayout {
             timeout: negotiated.timeout,
@@ -64,9 +65,11 @@ pub struct RequestFrame {
     /// Remaining time budget in ms; `0` means no timeout. Only on the wire
     /// when `TIMEOUT` was negotiated.
     pub timeout_ms: u64,
+    /// The handler to call.
     pub verb: Verb,
     /// Positive, never reused on a connection.
     pub msg_id: i64,
+    /// The encoded arguments.
     pub payload: Bytes,
 }
 
@@ -107,6 +110,7 @@ pub struct ResponseFrame {
     /// Handler run time in µs, when `HANDLER_DURATION` was negotiated
     /// ([`HANDLER_DURATION_UNKNOWN`] if not measured).
     pub handler_duration: Option<u32>,
+    /// The encoded return value, or a [`RemoteException`] payload.
     pub payload: Bytes,
 }
 
@@ -116,6 +120,7 @@ impl ResponseFrame {
         self.msg_id.wrapping_abs()
     }
 
+    /// The payload is an exception, not a return value.
     pub fn is_exception(&self) -> bool {
         self.msg_id < 0
     }
@@ -141,6 +146,7 @@ pub struct RequestCodec {
 }
 
 impl RequestCodec {
+    /// A codec for request frames shaped by `layout`.
     pub fn new(layout: FrameLayout) -> Self {
         RequestCodec { layout }
     }
@@ -215,6 +221,7 @@ pub struct ResponseCodec {
 }
 
 impl ResponseCodec {
+    /// A codec for response frames shaped by `layout`.
     pub fn new(layout: FrameLayout) -> Self {
         ResponseCodec { layout }
     }

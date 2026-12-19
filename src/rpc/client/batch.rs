@@ -191,6 +191,7 @@ impl Batch {
         self.len
     }
 
+    /// No requests pushed since the last send.
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
@@ -649,7 +650,7 @@ mod tests {
         let (tx, rx) = mpsc::channel(1);
 
         let inner = Inner {
-            features: Default::default(),
+            features: crate::rpc::codec::negotiation::Features::default(),
             default_timeout: None,
             next_id: AtomicI64::new(1),
             shared: Arc::new(Shared::default()),

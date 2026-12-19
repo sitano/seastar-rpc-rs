@@ -56,6 +56,7 @@ impl Default for ClientBuilder {
 }
 
 impl ClientBuilder {
+    /// A builder with default settings, same as [`Client::builder`](crate::rpc::Client::builder).
     #[must_use]
     pub fn new() -> Self {
         Self::default()
