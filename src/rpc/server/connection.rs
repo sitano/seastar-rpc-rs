@@ -365,6 +365,9 @@ async fn run(
 ) {
     let reply = tokio::select! {
         () = abort.cancelled() => return,
+        // The writer failed and the connection is gone: no reply can be
+        // sent, and the handler must not keep its memory permit.
+        () = tx.closed() => return,
         reply = call => reply,
     };
 
