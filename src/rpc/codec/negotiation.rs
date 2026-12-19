@@ -10,6 +10,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::rpc::error::{Error, Result};
 
+/// First bytes of every negotiation frame.
 pub const MAGIC: &[u8; 8] = b"SSTARRPC";
 
 /// Upper bound on the records section; real frames are a few dozen bytes.

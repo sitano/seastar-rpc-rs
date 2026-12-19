@@ -32,7 +32,9 @@ use crate::rpc::verb::Verb;
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct RawConnection<R, W> {
+    /// Writes requests.
     pub sender: RawSender<W>,
+    /// Reads every response.
     pub receiver: RawReceiver<R>,
     /// Features the server accepted.
     pub features: Features,

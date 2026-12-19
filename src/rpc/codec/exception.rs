@@ -23,6 +23,7 @@ pub enum RemoteException {
 }
 
 impl RemoteException {
+    /// Encode as a response payload: `u32 type, u32 len, data[len]`.
     pub fn encode(&self) -> Bytes {
         let (kind, data) = match self {
             RemoteException::User(msg) => (USER, msg.clone()),
@@ -39,6 +40,7 @@ impl RemoteException {
         out.freeze()
     }
 
+    /// Decode the payload of a response with a negative `msg_id`.
     pub fn decode(mut payload: Bytes) -> Result<Self> {
         if payload.remaining() < 8 {
             return Err(Error::Protocol("truncated exception header".into()));

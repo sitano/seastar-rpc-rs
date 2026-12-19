@@ -117,6 +117,7 @@ impl std::fmt::Debug for Client {
 }
 
 impl Client {
+    /// Start configuring a client; see [`ClientBuilder`].
     #[must_use]
     pub fn builder() -> ClientBuilder {
         ClientBuilder::new()

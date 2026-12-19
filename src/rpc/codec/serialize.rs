@@ -37,11 +37,13 @@ use crate::rpc::error::DecodeError;
 
 /// Write a value into a request or response payload.
 pub trait Encode {
+    /// Append the encoded value to `out`.
     fn encode(&self, out: &mut BytesMut);
 }
 
 /// Read a value from the front of a payload, advancing `input` past it.
 pub trait Decode: Sized {
+    /// Decode one value and advance `input` past it.
     fn decode(input: &mut Bytes) -> Result<Self, DecodeError>;
 }
 

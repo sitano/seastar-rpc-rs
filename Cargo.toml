@@ -45,8 +45,14 @@ harness = false
 [lints.rust]
 # Heap profiling for examples: RUSTFLAGS="--cfg dhat_heap" cargo run --example client
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(dhat_heap)"] }
+missing_docs = "warn"
 
 [lints.cargo]
 # `cargo package` normalizes the manifest with an explicit `readme`, which
 # then trips this lint during verification.
 manual_readme = "allow"
+
+[lints.clippy]
+# From clippy::pedantic, the ones that are quiet here; the whole group is noisy.
+default_trait_access = "warn"
+needless_pass_by_value = "warn"
