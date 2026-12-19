@@ -486,16 +486,17 @@ async fn shutdown_drains_in_flight_calls() {
     assert!(Client::builder().connect(addr).await.is_err());
 }
 
+/// Counts drops of the handler futures that hold it.
+struct Dropped(Arc<AtomicUsize>);
+
+impl Drop for Dropped {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
 #[tokio::test]
 async fn shutdown_timeout_drops_stuck_handler() {
-    /// Sets the flag when the handler's future is dropped.
-    struct Dropped(Arc<AtomicUsize>);
-    impl Drop for Dropped {
-        fn drop(&mut self) {
-            self.0.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-
     let entered = Arc::new(Notify::new());
     let dropped = Arc::new(AtomicUsize::new(0));
     let (e, d) = (entered.clone(), dropped.clone());
@@ -563,6 +564,66 @@ async fn write_timeout_drops_peer_that_stops_reading() {
         .await
         .unwrap();
     flood.abort();
+}
+
+#[tokio::test]
+async fn write_timeout_drops_pending_handlers() {
+    const STUCK: Verb = 41;
+
+    let entered = Arc::new(Notify::new());
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let (e, d) = (entered.clone(), dropped.clone());
+
+    let server = builder()
+        .write_timeout(Duration::from_millis(100))
+        .handler(STUCK, move |_req| {
+            let (e, guard) = (e.clone(), Dropped(d.clone()));
+            async move {
+                let _guard = guard;
+                e.notify_one();
+                std::future::pending().await
+            }
+        })
+        .bind("127.0.0.1:0")
+        .await
+        .unwrap();
+    let conn = Client::builder()
+        .connect_raw(server.local_addr())
+        .await
+        .unwrap();
+    let (mut tx_raw, _rx_raw) = (conn.sender, conn.receiver);
+
+    tx_raw
+        .send_request(1, STUCK, to_payload(&()), None)
+        .await
+        .unwrap();
+    entered.notified().await;
+
+    // Make the writer time out on replies nobody reads.
+    let big = "x".repeat(1 << 20);
+    let flood = tokio::spawn(async move {
+        for id in 2..=256 {
+            if tx_raw
+                .send_request(id, ECHO, to_payload(&big), None)
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+    });
+
+    // The connection fails without any shutdown, and takes the handler along.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while dropped.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    flood.abort();
+    server.shutdown().await;
 }
 
 #[tokio::test]
